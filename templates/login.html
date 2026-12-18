@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sign In — Desmon</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%23000'/%3E%3Ccircle cx='8' cy='8' r='3' fill='%2322C55E'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='auth.css') }}" />
+</head>
+<body>
+  <div class="auth-wrap">
+    <div class="auth-card">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <span class="brand-name">Desmon</span>
+      </div>
+      <h1>Sign in</h1>
+      <p class="auth-sub">Welcome back.</p>
+
+      {% if error %}<div class="auth-error">{{ error }}</div>{% endif %}
+
+      <form method="post" class="auth-form">
+        <label>Email
+          <input type="email" name="email" required autocomplete="email" placeholder="you@example.com" />
+        </label>
+        <label>Password
+          <input type="password" name="password" required autocomplete="current-password" placeholder="••••••••" />
+        </label>
+        <button type="submit" class="btn-primary">Sign In</button>
+      </form>
+      <p class="auth-switch">No account? <a href="{{ url_for('signup') }}">Create one</a></p>
+    </div>
+  </div>
+</body>
+</html>

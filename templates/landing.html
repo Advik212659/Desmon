@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Desmon — Your pure-black workspace</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%23000'/%3E%3Ccircle cx='8' cy='8' r='3' fill='%2322C55E'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='landing.css') }}" />
+</head>
+<body>
+  <!-- Navbar -->
+  <nav class="nav">
+    <div class="nav-inner">
+      <a class="brand" href="{{ url_for('index') }}">
+        <span class="brand-dot"></span>
+        <span class="brand-name">Desmon</span>
+      </a>
+      <div class="nav-actions">
+        <a class="btn-outline" href="{{ url_for('login') }}">Log in</a>
+        <a class="btn-solid" href="{{ url_for('signup') }}">Sign up free</a>
+      </div>
+    </div>
+  </nav>
+
+  <!-- Hero -->
+  <header class="hero">
+    <div class="hero-inner">
+      <span class="badge">Fast, distraction-free task manager</span>
+      <p class="greeting">Hello 👋</p>
+      <h1>Your pure-black workspace for tasks, reminders, and daily focus</h1>
+      <p class="subtitle">
+        Desmon keeps your Today list, upcoming backlog, and time-anchored reminders
+        in one crisp, keyboard-first workspace—no clutter, no bloat.
+      </p>
+      <div class="cta-row">
+        <a class="btn-solid btn-lg" href="{{ url_for('signup') }}">Create a free account</a>
+        <a class="btn-outline btn-lg" href="{{ url_for('login') }}">Log in</a>
+      </div>
+      <p class="hero-note">Free forever. No clutter. Syncs with your account.</p>
+    </div>
+  </header>
+
+  <!-- Features -->
+  <section class="features">
+    <div class="features-inner">
+      <h2>Everything you need to stay on track</h2>
+      <div class="grid">
+        <div class="card">
+          <div class="card-icon">▤</div>
+          <h3>Today &amp; All Tasks</h3>
+          <p>Group work under Today, Upcoming, and Backlog with instant priority dots.</p>
+        </div>
+        <div class="card">
+          <div class="card-icon">🔔</div>
+          <h3>Smart Reminders</h3>
+          <p>Overdue and upcoming alerts with one-click Snooze and Dismiss.</p>
+        </div>
+        <div class="card">
+          <div class="card-icon">▮</div>
+          <h3>Daily Progress Tracking</h3>
+          <p>Live completion bar in the sidebar so you always know what's left.</p>
+        </div>
+        <div class="card">
+          <div class="card-icon">⌨</div>
+          <h3>Keyboard-First Speed</h3>
+          <p>Press <kbd>/</kbd> to search and <kbd>N</kbd> to quick-add without touching your mouse.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Footer -->
+  <footer class="footer">
+    <div class="footer-inner">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <span class="brand-name">Desmon</span>
+      </div>
+      <p>A pure-black task management workspace.</p>
+    </div>
+  </footer>
+</body>
+</html>

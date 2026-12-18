@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Desmon</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%23000'/%3E%3Ccircle cx='8' cy='8' r='3' fill='%2322C55E'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+</head>
+<body>
+  <div class="app">
+    <!-- Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <span class="brand-name">Desmon</span>
+      </div>
+
+      <nav class="nav">
+        <button class="nav-item active" data-view="today">
+          <span class="nav-label">Today</span>
+          <span class="nav-count" id="count-today">0</span>
+        </button>
+        <button class="nav-item" data-view="all">
+          <span class="nav-label">All Tasks</span>
+          <span class="nav-count" id="count-all">0</span>
+        </button>
+        <button class="nav-item" data-view="reminders">
+          <span class="nav-label">Reminders</span>
+          <span class="nav-count" id="count-reminders">0</span>
+        </button>
+        <button class="nav-item" data-view="completed">
+          <span class="nav-label">Completed</span>
+          <span class="nav-count" id="count-completed">0</span>
+        </button>
+      </nav>
+
+      <div class="progress-widget">
+        <div class="progress-label">DAILY PROGRESS</div>
+        <div class="progress-text" id="progress-text">0 / 0 completed</div>
+        <div class="progress-track">
+          <div class="progress-fill" id="progress-fill"></div>
+        </div>
+      </div>
+
+      <div class="sidebar-bottom">
+        <div class="user-row">
+          <div class="user-info">
+            <div class="user-email" id="user-email"></div>
+          </div>
+          <a class="btn-ghost" href="{{ url_for('logout') }}">Sign Out</a>
+        </div>
+        <button class="nav-item" data-view="settings">
+          <span class="nav-label">Settings</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main workspace -->
+    <main class="main">
+      <!-- TODAY VIEW -->
+      <section class="view" id="view-today">
+        <header class="view-header">
+          <div>
+            <h1 id="today-date">Today</h1>
+            <p class="view-sub" id="today-sub"></p>
+          </div>
+        </header>
+        <div class="toolbar">
+          <input type="search" id="search-today" class="search" placeholder="Search tasks…  ( / )" />
+          <div class="pills" id="pills-today">
+            <button class="pill active" data-filter="all">All</button>
+            <button class="pill" data-filter="high">High Priority</button>
+            <button class="pill" data-filter="active">Active</button>
+          </div>
+        </div>
+        <form class="quick-add" id="quick-add-today">
+          <input type="text" name="title" placeholder="Add a task…  ( N )" autocomplete="off" />
+          <select name="priority">
+            <option value="low">Low</option>
+            <option value="medium" selected>Medium</option>
+            <option value="high">High</option>
+          </select>
+          <input type="date" name="due_date" title="Due date (optional)" />
+          <input type="datetime-local" name="remind_at" title="Remind at (optional)" />
+          <button type="submit" class="btn-primary">Add</button>
+        </form>
+        <div class="task-list" id="list-today"></div>
+        <div class="empty" id="empty-today" hidden>Nothing due today. Enjoy the calm.</div>
+      </section>
+
+      <!-- ALL TASKS VIEW -->
+      <section class="view" id="view-all" hidden>
+        <header class="view-header">
+          <div>
+            <h1>All Tasks</h1>
+            <p class="view-sub" id="all-sub"></p>
+          </div>
+        </header>
+        <div class="toolbar">
+          <input type="search" id="search-all" class="search" placeholder="Search tasks…  ( / )" autocomplete="off" />
+          <div class="pills" id="pills-all">
+            <button class="pill active" data-filter="all">All</button>
+            <button class="pill" data-filter="high">High Priority</button>
+            <button class="pill" data-filter="active">Active</button>
+            <button class="pill" data-filter="completed">Completed</button>
+          </div>
+        </div>
+        <form class="quick-add" id="quick-add-all">
+          <input type="text" name="title" placeholder="Add a task…  ( N )" autocomplete="off" />
+          <select name="priority">
+            <option value="low">Low</option>
+            <option value="medium" selected>Medium</option>
+            <option value="high">High</option>
+          </select>
+          <input type="date" name="due_date" title="Due date (optional)" />
+          <input type="datetime-local" name="remind_at" title="Remind at (optional)" />
+          <button type="submit" class="btn-primary">Add</button>
+        </form>
+        <div id="groups-all"></div>
+      </section>
+
+      <!-- REMINDERS VIEW -->
+      <section class="view" id="view-reminders" hidden>
+        <header class="view-header">
+          <div>
+            <h1>Reminders</h1>
+            <p class="view-sub">Tasks with a scheduled alert.</p>
+          </div>
+          <button class="btn-primary" id="btn-new-reminder">+ New Reminder</button>
+        </header>
+        <form class="quick-add reminder-form" id="reminder-form" hidden>
+          <input type="text" name="title" placeholder="Reminder title…" autocomplete="off" required />
+          <select name="priority">
+            <option value="low">Low</option>
+            <option value="medium" selected>Medium</option>
+            <option value="high">High</option>
+          </select>
+          <input type="datetime-local" name="remind_at" required title="When to remind" />
+          <button type="submit" class="btn-primary">Save</button>
+          <button type="button" class="btn-ghost" id="btn-cancel-reminder">Cancel</button>
+        </form>
+        <h2 class="group-title">OVERDUE</h2>
+        <div class="task-list" id="list-overdue"></div>
+        <div class="empty" id="empty-overdue" hidden>Nothing overdue.</div>
+        <h2 class="group-title">UPCOMING</h2>
+        <div class="task-list" id="list-upcoming"></div>
+        <div class="empty" id="empty-upcoming" hidden>No upcoming reminders.</div>
+      </section>
+
+      <!-- COMPLETED VIEW -->
+      <section class="view" id="view-completed" hidden>
+        <header class="view-header">
+          <div>
+            <h1>Completed</h1>
+            <p class="view-sub" id="completed-sub"></p>
+          </div>
+          <button class="btn-danger" id="btn-clear-completed">Clear All</button>
+        </header>
+        <div class="task-list" id="list-completed"></div>
+        <div class="empty" id="empty-completed" hidden>Nothing completed yet.</div>
+      </section>
+
+      <!-- SETTINGS VIEW -->
+      <section class="view" id="view-settings" hidden>
+        <header class="view-header">
+          <div>
+            <h1>Settings</h1>
+            <p class="view-sub">Preferences and data for your account.</p>
+          </div>
+        </header>
+
+        <div class="settings-card">
+          <h2 class="card-title">Preferences</h2>
+          <label class="setting-row">
+            <span>Default Priority</span>
+            <select id="set-default-priority">
+              <option value="low">Low</option>
+              <option value="medium">Medium</option>
+              <option value="high">High</option>
+            </select>
+          </label>
+          <label class="setting-row">
+            <span>Show Completed Tasks</span>
+            <input type="checkbox" id="set-show-completed" class="toggle" />
+          </label>
+          <label class="setting-row">
+            <span>Keyboard Shortcuts</span>
+            <input type="checkbox" id="set-keyboard" class="toggle" />
+          </label>
+        </div>
+
+        <div class="settings-card">
+          <h2 class="card-title">Notifications</h2>
+          <label class="setting-row">
+            <span>Reminder Alerts</span>
+            <input type="checkbox" id="set-reminder-alerts" class="toggle" />
+          </label>
+          <label class="setting-row">
+            <span>Default Snooze Time</span>
+            <select id="set-snooze">
+              <option value="5">5 min</option>
+              <option value="15">15 min</option>
+              <option value="30">30 min</option>
+              <option value="60">1 hour</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="settings-card">
+          <h2 class="card-title">Data Management</h2>
+          <div class="setting-row">
+            <span>Export all tasks as JSON</span>
+            <button class="btn-ghost" id="btn-export">Export Tasks as JSON</button>
+          </div>
+          <div class="setting-row">
+            <span>Remove every completed task</span>
+            <button class="btn-danger" id="btn-clear-completed-settings">Clear Completed Tasks</button>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div class="toast" id="toast" hidden></div>
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>

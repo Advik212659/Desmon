@@ -1,0 +1,102 @@
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+:root {
+  --bg: #000000;
+  --card: #0A0A0A;
+  --card-2: #111111;
+  --border: #1F1F1F;
+  --border-2: #262626;
+  --text: #F5F5F5;
+  --muted: #8A8A8A;
+  --radius: 6px;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 14px;
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.auth-wrap { width: 100%; max-width: 360px; padding: 24px; }
+
+.auth-card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 32px 28px;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 24px;
+}
+.brand-dot {
+  width: 8px; height: 8px;
+  border-radius: 50%;
+  background: #22C55E;
+}
+.brand-name { font-weight: 700; font-size: 16px; }
+
+.auth-card h1 { font-size: 20px; font-weight: 650; }
+.auth-sub { color: var(--muted); font-size: 13px; margin: 4px 0 20px; }
+
+.auth-error {
+  background: #1A0D0D;
+  border: 1px solid #3F1D1D;
+  color: #FCA5A5;
+  font-size: 13px;
+  padding: 9px 12px;
+  border-radius: var(--radius);
+  margin-bottom: 16px;
+}
+
+.auth-form { display: flex; flex-direction: column; gap: 14px; }
+.auth-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.auth-form input {
+  background: var(--card-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  padding: 10px 12px;
+  outline: none;
+}
+.auth-form input:focus { border-color: var(--border-2); box-shadow: 0 0 0 1px var(--border-2); }
+.auth-form input::placeholder { color: #555; }
+
+.btn-primary {
+  background: #F5F5F5;
+  color: #000;
+  border: none;
+  border-radius: var(--radius);
+  font: inherit;
+  font-weight: 600;
+  font-size: 14px;
+  padding: 10px 16px;
+  cursor: pointer;
+  margin-top: 4px;
+}
+.btn-primary:hover { background: #fff; }
+
+.auth-switch {
+  margin-top: 20px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--muted);
+}
+.auth-switch a { color: var(--text); text-decoration: none; }
+.auth-switch a:hover { text-decoration: underline; }
