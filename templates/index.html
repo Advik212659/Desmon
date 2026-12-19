@@ -5,9 +5,17 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Desmon</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%23000'/%3E%3Ccircle cx='8' cy='8' r='3' fill='%2322C55E'/%3E%3C/svg%3E" />
+  <link rel="manifest" href="{{ url_for('static', filename='manifest.json') }}" />
+  <meta name="theme-color" content="#000000" />
+  <meta name="mobile-web-app-capable" content="yes" />
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
 </head>
 <body>
+  <div class="mobile-topbar">
+    <button id="btn-menu" aria-label="Open menu">☰</button>
+    <span class="topbar-brand"><span class="brand-dot"></span> Desmon</span>
+  </div>
+  <div class="drawer-overlay" id="drawer-overlay" hidden></div>
   <div class="app">
     <!-- Sidebar -->
     <aside class="sidebar">
@@ -75,14 +83,16 @@
           </div>
         </div>
         <form class="quick-add" id="quick-add-today">
-          <input type="text" name="title" placeholder="Add a task…  ( N )" autocomplete="off" />
+          <input type="text" name="title" placeholder="Add a task…  ( N )  ·  try !high today" autocomplete="off" />
           <select name="priority">
             <option value="low">Low</option>
             <option value="medium" selected>Medium</option>
             <option value="high">High</option>
           </select>
           <input type="date" name="due_date" title="Due date (optional)" />
+          <input type="time" name="due_time" title="Due time (optional)" />
           <input type="datetime-local" name="remind_at" title="Remind at (optional)" />
+          <button type="button" class="btn-ai" id="ai-parse-today" hidden title="Parse with AI">✨ AI</button>
           <button type="submit" class="btn-primary">Add</button>
         </form>
         <div class="task-list" id="list-today"></div>
@@ -107,14 +117,16 @@
           </div>
         </div>
         <form class="quick-add" id="quick-add-all">
-          <input type="text" name="title" placeholder="Add a task…  ( N )" autocomplete="off" />
+          <input type="text" name="title" placeholder="Add a task…  ( N )  ·  try !high today" autocomplete="off" />
           <select name="priority">
             <option value="low">Low</option>
             <option value="medium" selected>Medium</option>
             <option value="high">High</option>
           </select>
           <input type="date" name="due_date" title="Due date (optional)" />
+          <input type="time" name="due_time" title="Due time (optional)" />
           <input type="datetime-local" name="remind_at" title="Remind at (optional)" />
+          <button type="button" class="btn-ai" id="ai-parse-all" hidden title="Parse with AI">✨ AI</button>
           <button type="submit" class="btn-primary">Add</button>
         </form>
         <div id="groups-all"></div>
@@ -222,7 +234,29 @@
     </main>
   </div>
 
-  <div class="toast" id="toast" hidden></div>
+  <div class="toast" id="toast" hidden>
+    <span id="toast-msg"></span>
+    <button id="toast-undo" hidden>Undo</button>
+  </div>
+
+  <div class="modal-overlay" id="help-modal" hidden>
+    <div class="modal-card">
+      <div class="modal-head">
+        <span>Keyboard shortcuts</span>
+        <button class="btn-mini" id="btn-close-help">Esc</button>
+      </div>
+      <div class="modal-body">
+        <div class="shortcut-row"><kbd>/</kbd><span>Focus search</span></div>
+        <div class="shortcut-row"><kbd>N</kbd><span>Focus quick-add</span></div>
+        <div class="shortcut-row"><kbd>J</kbd> / <kbd>↓</kbd><span>Next task</span></div>
+        <div class="shortcut-row"><kbd>K</kbd> / <kbd>↑</kbd><span>Previous task</span></div>
+        <div class="shortcut-row"><kbd>Enter</kbd><span>Edit highlighted task</span></div>
+        <div class="shortcut-row"><kbd>X</kbd> / <kbd>Space</kbd><span>Toggle complete</span></div>
+        <div class="shortcut-row"><kbd>Esc</kbd><span>Cancel edit / close modal</span></div>
+        <div class="shortcut-row"><kbd>?</kbd><span>Toggle this help</span></div>
+      </div>
+    </div>
+  </div>
   <script src="{{ url_for('static', filename='app.js') }}"></script>
 </body>
 </html>

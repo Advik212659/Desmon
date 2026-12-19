@@ -8,6 +8,9 @@ const state = {
   filters: { today: "all", all: "all" },
   searches: { today: "", all: "" },
   editingId: null,
+  aiEnabled: false,
+  focusIndex: -1,
+  navIds: [],
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -19,13 +22,43 @@ function esc(s) {
   }[c]));
 }
 
+let _toastTimer = null;
+let _toastCountdown = null;
+let _undoFn = null;
+
 function toast(msg, isError = false) {
   const el = $("#toast");
-  el.textContent = msg;
+  $("#toast-msg").textContent = msg;
+  $("#toast-undo").hidden = true;
+  _undoFn = null;
   el.classList.toggle("error", isError);
   el.hidden = false;
-  clearTimeout(el._t);
-  el._t = setTimeout(() => (el.hidden = true), 2600);
+  clearTimeout(_toastTimer);
+  clearInterval(_toastCountdown);
+  _toastTimer = setTimeout(() => (el.hidden = true), 2600);
+}
+
+function showUndoToast(msg, undoFn, ms = 5000) {
+  const el = $("#toast");
+  const btn = $("#toast-undo");
+  $("#toast-msg").textContent = msg;
+  btn.hidden = false;
+  btn.textContent = `Undo (${Math.ceil(ms / 1000)}s)`;
+  _undoFn = undoFn;
+  el.classList.remove("error");
+  el.hidden = false;
+  clearTimeout(_toastTimer);
+  clearInterval(_toastCountdown);
+  const end = Date.now() + ms;
+  _toastCountdown = setInterval(() => {
+    const left = Math.max(0, Math.ceil((end - Date.now()) / 1000));
+    btn.textContent = `Undo (${left}s)`;
+  }, 250);
+  _toastTimer = setTimeout(() => {
+    el.hidden = true;
+    clearInterval(_toastCountdown);
+    _undoFn = null;
+  }, ms);
 }
 
 async function api(path, opts = {}) {
@@ -117,6 +150,12 @@ function taskEditForm(t) {
       <input type="date" name="due_date" value="${esc(t.due_date || "")}" title="Due date" />
       <input type="time" name="due_time" value="${esc(t.due_time || "")}" title="Due time" />
       <input type="datetime-local" name="remind_at" value="${esc((t.remind_at || "").slice(0, 16))}" title="Remind at" />
+      <div class="edit-chips">
+        <button type="button" class="chip" data-chip="today">Today</button>
+        <button type="button" class="chip" data-chip="tomorrow">Tomorrow</button>
+        <button type="button" class="chip" data-chip="nextweek">Next Week</button>
+        ${state.aiEnabled ? `<button type="button" class="chip ai" data-action="breakdown" data-id="${t.id}">✨ Break down</button>` : ""}
+      </div>
       <div class="task-actions">
         <button type="submit" class="btn-mini save">Save</button>
         <button type="button" class="btn-mini" data-action="edit-cancel" data-id="${t.id}">Cancel</button>
@@ -272,16 +311,41 @@ function renderSidebar() {
   $("#all-sub").textContent = `${active.length} active · ${completed.length} completed`;
 }
 
+const NAV_VIEWS = ["today", "all", "completed"];
+
+function paintFocus() {
+  $$("#view-" + state.view + " .task-row").forEach((el, i) =>
+    el.classList.toggle("focused", i === state.focusIndex));
+}
+
+function updateNav() {
+  if (!NAV_VIEWS.includes(state.view) || state.editingId !== null) {
+    state.navIds = [];
+    state.focusIndex = -1;
+    return;
+  }
+  state.navIds = $$("#view-" + state.view + " .task-row[data-id]")
+    .map((el) => Number(el.dataset.id));
+  if (state.focusIndex >= state.navIds.length) state.focusIndex = state.navIds.length - 1;
+  if (state.focusIndex < -1) state.focusIndex = -1;
+  paintFocus();
+}
+
 function render() {
   renderSidebar();
   if (state.view === "today") renderToday();
   else if (state.view === "all") renderAll();
   else if (state.view === "reminders") renderReminders();
   else if (state.view === "completed") renderCompleted();
+  updateNav();
 }
 
 function switchView(view) {
   state.view = view;
+  state.focusIndex = -1;
+  document.body.classList.remove("sidebar-open");
+  const overlay = $("#drawer-overlay");
+  if (overlay) overlay.hidden = true;
   $$(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
   $$(".view").forEach((s) => (s.hidden = s.id !== `view-${view}`));
   render();
@@ -312,16 +376,39 @@ async function saveSetting(key, value) {
 
 /* ---------- Actions ---------- */
 
+function parseQuickTitle(raw) {
+  const out = { title: raw.trim(), priority: null, due_date: null };
+  const prio = out.title.match(/!high|!med|!medium|!low/i);
+  if (prio) {
+    const tok = prio[0].toLowerCase();
+    out.priority = tok === "!high" ? "high" : tok === "!low" ? "low" : "medium";
+    out.title = out.title.replace(prio[0], "").replace(/\s{2,}/g, " ").trim();
+  }
+  const dayWords = [[/\btoday\b/i, 0], [/\btomorrow\b/i, 1]];
+  for (const [re, offset] of dayWords) {
+    if (re.test(out.title)) {
+      const d = new Date(Date.now() + offset * 86400000);
+      out.due_date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+      out.title = out.title.replace(re, "").replace(/\s{2,}/g, " ").trim();
+      break;
+    }
+  }
+  return out;
+}
+
 async function addTask(form) {
   const fd = new FormData(form);
-  const title = (fd.get("title") || "").trim();
-  if (!title) return;
+  const rawTitle = (fd.get("title") || "").trim();
+  if (!rawTitle) return;
+  const parsed = parseQuickTitle(rawTitle);
+  const title = parsed.title || rawTitle;
   const remind = fd.get("remind_at");
   const payload = {
     title,
-    priority: fd.get("priority") || "medium",
-    due_date: fd.get("due_date") || null,
-    remind_at: normDateTime(fd.get("remind_at")),
+    priority: parsed.priority || fd.get("priority") || "medium",
+    due_date: parsed.due_date || fd.get("due_date") || null,
+    due_time: fd.get("due_time") || null,
+    remind_at: normDateTime(remind),
   };
   try {
     const data = await api("/api/tasks", { method: "POST", body: JSON.stringify(payload) });
@@ -340,14 +427,38 @@ async function handleRowAction(btn) {
   const task = state.tasks.find((t) => t.id === id);
   try {
     if (action === "toggle") {
-      const data = await patchTask(id, { completed: !task.completed });
+      const wasCompleted = task.completed;
+      const data = await patchTask(id, { completed: !wasCompleted });
       replaceTask(data.task);
+      if (!wasCompleted) {
+        showUndoToast("Task completed", async () => {
+          if (!state.tasks.some((t) => t.id === id)) return;
+          const d = await patchTask(id, { completed: false });
+          replaceTask(d.task);
+          render();
+        });
+      }
     } else if (action === "restore") {
       const data = await patchTask(id, { completed: false });
       replaceTask(data.task);
     } else if (action === "delete") {
+      const snapshot = { ...task };
       await api(`/api/tasks/${id}`, { method: "DELETE" });
       removeTask(id);
+      showUndoToast("Task deleted", async () => {
+        const d = await api("/api/tasks", {
+          method: "POST",
+          body: JSON.stringify({
+            title: snapshot.title,
+            priority: snapshot.priority,
+            due_date: snapshot.due_date,
+            due_time: snapshot.due_time,
+            remind_at: snapshot.remind_at,
+          }),
+        });
+        replaceTask(d.task);
+        render();
+      });
     } else if (action === "snooze") {
       const mins = Number(state.settings.default_snooze_minutes || 15);
       const until = new Date(Date.now() + mins * 60000);
@@ -362,6 +473,75 @@ async function handleRowAction(btn) {
     render();
   } catch (e) {
     toast(e.message, true);
+  }
+}
+
+/* ---------- AI helpers ---------- */
+
+async function aiParseIntoForm(btn) {
+  const form = btn.closest(".quick-add");
+  const titleInput = form.querySelector('input[name="title"]');
+  const text = (titleInput.value || "").trim();
+  if (!text) {
+    titleInput.focus();
+    return;
+  }
+  btn.disabled = true;
+  btn.textContent = "…";
+  try {
+    const parsed = await api("/api/ai/parse", {
+      method: "POST",
+      body: JSON.stringify({ text }),
+    });
+    titleInput.value = parsed.title || text;
+    if (parsed.priority) form.querySelector('select[name="priority"]').value = parsed.priority;
+    if (parsed.due_date) form.querySelector('input[name="due_date"]').value = parsed.due_date;
+    if (parsed.due_time) {
+      const t = form.querySelector('input[name="due_time"]');
+      if (t) t.value = parsed.due_time;
+    }
+    if (parsed.remind_at) {
+      form.querySelector('input[name="remind_at"]').value = parsed.remind_at.slice(0, 16);
+    }
+    toast("Parsed with AI — review and press Add");
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "✨ AI";
+  }
+}
+
+async function breakdownTask(btn) {
+  const id = Number(btn.dataset.id);
+  const task = state.tasks.find((t) => t.id === id);
+  if (!task) return;
+  btn.disabled = true;
+  btn.textContent = "…";
+  try {
+    const data = await api("/api/ai/breakdown", {
+      method: "POST",
+      body: JSON.stringify({ title: task.title }),
+    });
+    for (const sub of data.subtasks) {
+      const d = await api("/api/tasks", {
+        method: "POST",
+        body: JSON.stringify({
+          title: sub,
+          priority: task.priority,
+          due_date: task.due_date,
+          due_time: task.due_time,
+        }),
+      });
+      replaceTask(d.task);
+    }
+    toast(`Added ${data.subtasks.length} subtasks`);
+    render();
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "✨ Break down";
   }
 }
 
@@ -486,6 +666,18 @@ async function init() {
   $("#set-snooze").addEventListener("change", (e) =>
     saveSetting("default_snooze_minutes", Number(e.target.value)));
 
+  // reschedule chips inside the edit form
+  document.addEventListener("click", (e) => {
+    const chip = e.target.closest("[data-chip]");
+    if (!chip) return;
+    const form = chip.closest(".task-edit");
+    if (!form) return;
+    const offsets = { today: 0, tomorrow: 1, nextweek: 7 };
+    const d = new Date(Date.now() + offsets[chip.dataset.chip] * 86400000);
+    const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    form.querySelector('input[name="due_date"]').value = iso;
+  });
+
   // delegated row actions
   document.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-action]");
@@ -501,6 +693,10 @@ async function init() {
     if (btn.dataset.action === "edit-cancel") {
       state.editingId = null;
       render();
+      return;
+    }
+    if (btn.dataset.action === "breakdown") {
+      breakdownTask(btn);
       return;
     }
     handleRowAction(btn);
@@ -533,26 +729,104 @@ async function init() {
 
   // keyboard shortcuts
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && state.editingId !== null) {
-      state.editingId = null;
-      render();
-      return;
-    }
-    if (!state.settings.keyboard_shortcuts) return;
     const tag = document.activeElement?.tagName;
     const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+    const modal = $("#help-modal");
+
+    if (e.key === "Escape") {
+      if (modal && !modal.hidden) { modal.hidden = true; return; }
+      if (state.editingId !== null) { state.editingId = null; render(); return; }
+      if (typing) { document.activeElement.blur(); return; }
+    }
+    if (!state.settings.keyboard_shortcuts) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+
     if (e.key === "/" && !typing) {
       e.preventDefault();
       const input = $(`#search-${state.view}`) || $("#search-today");
       if (input) input.focus();
-    } else if ((e.key === "n" || e.key === "N") && !typing && !e.metaKey && !e.ctrlKey) {
+    } else if ((e.key === "n" || e.key === "N") && !typing) {
       const input = $(`#quick-add-${state.view} input[name=title]`) || $("#quick-add-today input[name=title]");
       if (input) {
         e.preventDefault();
         input.focus();
       }
+    } else if (e.key === "?" && !typing) {
+      e.preventDefault();
+      if (modal) modal.hidden = !modal.hidden;
+    } else if (!typing && NAV_VIEWS.includes(state.view) && state.navIds.length) {
+      const last = state.navIds.length - 1;
+      if (e.key === "j" || e.key === "ArrowDown") {
+        e.preventDefault();
+        state.focusIndex = Math.min(state.focusIndex + 1, last);
+        paintFocus();
+      } else if (e.key === "k" || e.key === "ArrowUp") {
+        e.preventDefault();
+        state.focusIndex = Math.max(state.focusIndex - 1, -1);
+        paintFocus();
+      } else if (e.key === "Enter") {
+        const id = state.navIds[state.focusIndex];
+        if (id !== undefined) {
+          e.preventDefault();
+          state.editingId = id;
+          render();
+          const input = document.querySelector(`.task-edit[data-id="${id}"] input[name=title]`);
+          if (input) { input.focus(); input.select(); }
+        }
+      } else if (e.key === "x" || e.key === " ") {
+        const id = state.navIds[state.focusIndex];
+        if (id !== undefined) {
+          e.preventDefault();
+          handleRowAction({ dataset: { action: "toggle", id: String(id) } });
+        }
+      }
     }
   });
+
+  // undo toast
+  $("#toast-undo").addEventListener("click", async () => {
+    const fn = _undoFn;
+    _undoFn = null;
+    $("#toast").hidden = true;
+    clearTimeout(_toastTimer);
+    clearInterval(_toastCountdown);
+    if (fn) {
+      try { await fn(); } catch (err) { toast(err.message, true); }
+    }
+  });
+
+  // help modal
+  $("#btn-close-help").addEventListener("click", () => { $("#help-modal").hidden = true; });
+  $("#help-modal").addEventListener("click", (e) => {
+    if (e.target.id === "help-modal") $("#help-modal").hidden = true;
+  });
+
+  // mobile drawer
+  $("#btn-menu").addEventListener("click", () => {
+    document.body.classList.add("sidebar-open");
+    $("#drawer-overlay").hidden = false;
+  });
+  $("#drawer-overlay").addEventListener("click", () => {
+    document.body.classList.remove("sidebar-open");
+    $("#drawer-overlay").hidden = true;
+  });
+
+  // AI status → reveal buttons
+  api("/api/ai/status")
+    .then((d) => {
+      state.aiEnabled = !!d.enabled;
+      if (state.aiEnabled) {
+        ["today", "all"].forEach((v) => {
+          const b = $(`#ai-parse-${v}`);
+          if (b) {
+            b.hidden = false;
+            b.addEventListener("click", () => aiParseIntoForm(b));
+          }
+        });
+        render();
+      }
+    })
+    .catch(() => {});
 
   render();
 }
