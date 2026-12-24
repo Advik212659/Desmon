@@ -52,6 +52,10 @@
       </div>
 
       <div class="sidebar-bottom">
+        <button class="nav-item" id="btn-shortcuts" type="button">
+          <span class="nav-label">Shortcuts</span>
+          <kbd class="nav-hint">?</kbd>
+        </button>
         <div class="user-row">
           <div class="user-info">
             <div class="user-email" id="user-email"></div>
@@ -243,7 +247,7 @@
     <div class="modal-card">
       <div class="modal-head">
         <span>Keyboard shortcuts</span>
-        <button class="btn-mini" id="btn-close-help">Esc</button>
+        <button class="btn-mini" id="btn-close-help" aria-label="Close shortcuts">×</button>
       </div>
       <div class="modal-body">
         <div class="shortcut-row"><kbd>/</kbd><span>Focus search</span></div>

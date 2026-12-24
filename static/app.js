@@ -127,8 +127,11 @@ function fmtRemind(iso) {
   });
 }
 
+const PRIO_LABEL = { high: "HIGH", medium: "MED", low: "LOW" };
+
 function prioDot(p) {
-  return `<span class="prio-dot prio-${esc(p)}" title="${esc(p)} priority"></span>`;
+  const label = PRIO_LABEL[p] || p.toUpperCase();
+  return `<span class="prio-badge prio-${esc(p)}" title="${esc(p)} priority">${esc(label)}</span>`;
 }
 
 /* ---------- Task row rendering ---------- */
@@ -738,8 +741,14 @@ async function init() {
       if (state.editingId !== null) { state.editingId = null; render(); return; }
       if (typing) { document.activeElement.blur(); return; }
     }
-    if (!state.settings.keyboard_shortcuts) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === "?" && !typing) {
+      e.preventDefault();
+      if (modal) modal.hidden = !modal.hidden;
+      return;
+    }
+    if (modal && !modal.hidden) return;
+    if (!state.settings.keyboard_shortcuts) return;
 
     if (e.key === "/" && !typing) {
       e.preventDefault();
@@ -751,9 +760,6 @@ async function init() {
         e.preventDefault();
         input.focus();
       }
-    } else if (e.key === "?" && !typing) {
-      e.preventDefault();
-      if (modal) modal.hidden = !modal.hidden;
     } else if (!typing && NAV_VIEWS.includes(state.view) && state.navIds.length) {
       const last = state.navIds.length - 1;
       if (e.key === "j" || e.key === "ArrowDown") {
@@ -796,9 +802,11 @@ async function init() {
   });
 
   // help modal
-  $("#btn-close-help").addEventListener("click", () => { $("#help-modal").hidden = true; });
-  $("#help-modal").addEventListener("click", (e) => {
-    if (e.target.id === "help-modal") $("#help-modal").hidden = true;
+  const helpModal = $("#help-modal");
+  $("#btn-shortcuts").addEventListener("click", () => { helpModal.hidden = false; });
+  $("#btn-close-help").addEventListener("click", () => { helpModal.hidden = true; });
+  helpModal.addEventListener("click", (e) => {
+    if (e.target === helpModal) helpModal.hidden = true;
   });
 
   // mobile drawer
