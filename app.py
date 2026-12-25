@@ -227,6 +227,14 @@ def insert_returning_id(db, sql, params):
     return cur.lastrowid
 
 
+def is_duplicate_email_error(exc):
+    """True only for a real UNIQUE-constraint violation on users.email."""
+    if IS_PG:
+        # psycopg2 exposes the SQLSTATE on the exception
+        return getattr(exc, "pgcode", None) == "23505"
+    return isinstance(exc, sqlite3.IntegrityError) and "unique" in str(exc).lower()
+
+
 # ---------- Auth pages ----------
 
 @app.route("/")
@@ -280,9 +288,13 @@ def signup():
                 session["email"] = email
                 session.permanent = True
                 return redirect(url_for("index"))
-            except Exception:
+            except Exception as exc:
                 db.rollback()
-                error = "An account with that email already exists."
+                if is_duplicate_email_error(exc):
+                    error = "An account with that email already exists."
+                else:
+                    app.logger.exception("Signup failed")
+                    error = "Something went wrong. Please try again."
     return render_template("signup.html", error=error)
 
 

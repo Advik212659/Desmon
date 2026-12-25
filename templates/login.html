@@ -21,7 +21,7 @@
 
       {% if error %}<div class="auth-error">{{ error }}</div>{% endif %}
 
-      <form method="post" class="auth-form">
+      <form method="post" action="{{ url_for('login') }}" class="auth-form">
         <label>Email
           <input type="email" name="email" required autocomplete="email" placeholder="you@example.com" />
         </label>
