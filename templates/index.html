@@ -43,6 +43,9 @@
         </button>
       </nav>
 
+      <div class="nav-section">Lists</div>
+      <div class="nav" id="lists-nav"></div>
+
       <div class="progress-widget">
         <div class="progress-label">DAILY PROGRESS</div>
         <div class="progress-text" id="progress-text">0 / 0 completed</div>
@@ -77,15 +80,27 @@
             <h1 id="today-date">Today</h1>
             <p class="view-sub" id="today-sub"></p>
           </div>
+          <div class="header-actions">
+            <button class="btn-ghost btn-sm" id="btn-templates">Templates</button>
+            <button class="btn-ghost btn-sm" id="btn-digest" hidden>Morning Digest</button>
+            <button class="btn-ghost btn-sm" id="btn-shutdown">Shutdown</button>
+          </div>
         </header>
+        <div class="banner" id="shutdown-banner" hidden>
+          <span id="shutdown-banner-text"></span>
+          <button class="btn-mini" id="btn-shutdown-banner">Run shutdown</button>
+        </div>
         <div class="toolbar">
-          <input type="search" id="search-today" class="search" placeholder="Search tasks…  ( / )" />
+          <div class="pills presets" id="presets-today"></div>
+          <input type="search" id="search-today" class="search" placeholder="Search tasks…  ( / )  ·  #list 30m" />
+          <button class="pill pill-add" id="save-preset-today" title="Save current search/filter as preset">＋</button>
           <div class="pills" id="pills-today">
             <button class="pill active" data-filter="all">All</button>
             <button class="pill" data-filter="high">High Priority</button>
             <button class="pill" data-filter="active">Active</button>
           </div>
         </div>
+        <div class="list-chip" id="list-chip-today" hidden></div>
         <form class="quick-add" id="quick-add-today">
           <input type="text" name="title" placeholder="Add a task…  ( N )  ·  try !high today" autocomplete="off" />
           <select name="priority">
@@ -112,7 +127,9 @@
           </div>
         </header>
         <div class="toolbar">
-          <input type="search" id="search-all" class="search" placeholder="Search tasks…  ( / )" autocomplete="off" />
+          <div class="pills presets" id="presets-all"></div>
+          <input type="search" id="search-all" class="search" placeholder="Search tasks…  ( / )  ·  #list 30m" autocomplete="off" />
+          <button class="pill pill-add" id="save-preset-all" title="Save current search/filter as preset">＋</button>
           <div class="pills" id="pills-all">
             <button class="pill active" data-filter="all">All</button>
             <button class="pill" data-filter="high">High Priority</button>
@@ -133,6 +150,7 @@
           <button type="button" class="btn-ai" id="ai-parse-all" hidden title="Parse with AI">✨ AI</button>
           <button type="submit" class="btn-primary">Add</button>
         </form>
+        <div class="list-chip" id="list-chip-all" hidden></div>
         <div id="groups-all"></div>
       </section>
 
@@ -173,6 +191,7 @@
           </div>
           <button class="btn-danger" id="btn-clear-completed">Clear All</button>
         </header>
+        <div class="heatmap" id="heatmap"></div>
         <div class="task-list" id="list-completed"></div>
         <div class="empty" id="empty-completed" hidden>Nothing completed yet.</div>
       </section>
@@ -221,6 +240,44 @@
               <option value="60">1 hour</option>
             </select>
           </label>
+          <label class="setting-row">
+            <span>Daily Shutdown Hour</span>
+            <select id="set-shutdown-hour">
+              <option value="17">5 PM</option>
+              <option value="18">6 PM</option>
+              <option value="19">7 PM</option>
+              <option value="20">8 PM</option>
+              <option value="21">9 PM</option>
+              <option value="22">10 PM</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="settings-card">
+          <h2 class="card-title">Task Templates</h2>
+          <div id="templates-list"></div>
+          <div class="tpl-form">
+            <input type="text" id="tpl-name" placeholder="Template name (e.g. Weekly Review)" />
+            <textarea id="tpl-items" rows="3" placeholder="One task per line: title | priority | 30m"></textarea>
+            <button class="btn-ghost btn-sm" id="btn-tpl-add">Save Template</button>
+          </div>
+        </div>
+
+        <div class="settings-card">
+          <h2 class="card-title">Webhook Quick-Add</h2>
+          <div class="setting-row">
+            <span>Your hook token</span>
+            <span class="hook-token" id="hook-token">—</span>
+          </div>
+          <div class="setting-row">
+            <span>Endpoint</span>
+            <code class="hook-url" id="hook-url"></code>
+          </div>
+          <div class="setting-row">
+            <span></span>
+            <button class="btn-ghost btn-sm" id="btn-hook-gen">Generate / Regenerate</button>
+          </div>
+          <pre class="hook-curl" id="hook-curl"></pre>
         </div>
 
         <div class="settings-card">
@@ -228,6 +285,17 @@
           <div class="setting-row">
             <span>Export all tasks as JSON</span>
             <button class="btn-ghost" id="btn-export">Export Tasks as JSON</button>
+          </div>
+          <div class="setting-row">
+            <span>Full backup (tasks + settings + templates)</span>
+            <a class="btn-ghost" id="btn-backup" href="{{ url_for('api_backup') }}">Download Backup</a>
+          </div>
+          <div class="setting-row">
+            <span>Restore from backup JSON</span>
+            <div class="restore-drop" id="restore-drop" tabindex="0">
+              Drop .json here or click to choose
+              <input type="file" id="restore-file" accept="application/json,.json" hidden />
+            </div>
           </div>
           <div class="setting-row">
             <span>Remove every completed task</span>
@@ -243,6 +311,49 @@
     <button id="toast-undo" hidden>Undo</button>
   </div>
 
+  <div class="pomodoro" id="pomodoro" hidden>
+    <div class="pomo-time" id="pomo-time">25:00</div>
+    <div class="pomo-task" id="pomo-task"></div>
+    <div class="pomo-controls">
+      <button class="btn-mini" id="pomo-toggle">Start</button>
+      <button class="btn-mini" id="pomo-reset">Reset</button>
+    </div>
+  </div>
+
+  <div class="modal-overlay" id="shutdown-modal" hidden>
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <span>Daily shutdown</span>
+        <button class="btn-mini" data-close-modal>×</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-hint">Unfinished today tasks — <kbd>M</kbd> tomorrow · <kbd>B</kbd> backlog · <kbd>X</kbd> done · <kbd>Esc</kbd> close</p>
+        <div id="shutdown-list"></div>
+        <div class="empty" id="shutdown-empty" hidden>All clear. Nothing left for today.</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-overlay" id="digest-modal" hidden>
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <span>Morning digest</span>
+        <button class="btn-mini" data-close-modal>×</button>
+      </div>
+      <div class="modal-body digest-grid" id="digest-body"></div>
+    </div>
+  </div>
+
+  <div class="modal-overlay" id="templates-modal" hidden>
+    <div class="modal-card">
+      <div class="modal-head">
+        <span>Apply template</span>
+        <button class="btn-mini" data-close-modal>×</button>
+      </div>
+      <div class="modal-body" id="templates-modal-body"></div>
+    </div>
+  </div>
+
   <div class="modal-overlay" id="help-modal" hidden>
     <div class="modal-card">
       <div class="modal-head">
@@ -256,6 +367,16 @@
         <div class="shortcut-row"><kbd>K</kbd> / <kbd>↑</kbd><span>Previous task</span></div>
         <div class="shortcut-row"><kbd>Enter</kbd><span>Edit highlighted task</span></div>
         <div class="shortcut-row"><kbd>X</kbd> / <kbd>Space</kbd><span>Toggle complete</span></div>
+        <div class="shortcut-row"><kbd>G T</kbd><span>Go to Today</span></div>
+        <div class="shortcut-row"><kbd>G A</kbd><span>Go to All Tasks</span></div>
+        <div class="shortcut-row"><kbd>G R</kbd><span>Go to Reminders</span></div>
+        <div class="shortcut-row"><kbd>G C</kbd><span>Go to Completed</span></div>
+        <div class="shortcut-row"><kbd>G S</kbd><span>Go to Settings</span></div>
+        <div class="shortcut-row"><kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd><span>Due today / tomorrow / next week</span></div>
+        <div class="shortcut-row"><kbd>P</kbd><span>Cycle priority</span></div>
+        <div class="shortcut-row"><kbd>E</kbd><span>Toggle notes</span></div>
+        <div class="shortcut-row"><kbd>F</kbd><span>Focus timer on task</span></div>
+        <div class="shortcut-row"><kbd>Alt ↑↓</kbd><span>Reorder task</span></div>
         <div class="shortcut-row"><kbd>Esc</kbd><span>Cancel edit / close modal</span></div>
         <div class="shortcut-row"><kbd>?</kbd><span>Toggle this help</span></div>
       </div>

@@ -4,6 +4,7 @@ import os
 import re
 import sqlite3
 import time
+import uuid
 from datetime import datetime, timedelta
 from functools import wraps
 
@@ -167,6 +168,54 @@ def init_db():
     else:
         with sqlite3.connect(DB_PATH) as conn:
             conn.executescript(schema)
+    migrate()
+
+
+TASK_MIGRATIONS = [
+    ("position", "INTEGER DEFAULT 0"),
+    ("notes", "TEXT"),
+    ("list_name", "TEXT"),
+    ("duration_min", "INTEGER"),
+    ("updated_at", "TEXT"),
+    ("parent_id", "INTEGER"),
+    ("recurrence", "TEXT"),
+    ("deleted_at", "TEXT"),
+]
+
+SETTINGS_MIGRATIONS = [
+    ("filter_presets", "TEXT"),
+    ("templates", "TEXT"),
+    ("hook_token", "TEXT"),
+    ("shutdown_hour", "INTEGER DEFAULT 18"),
+]
+
+
+def migrate():
+    """Idempotent column additions for both SQLite and PostgreSQL."""
+    if IS_PG:
+        stmts = [
+            f"ALTER TABLE tasks ADD COLUMN IF NOT EXISTS {col} {ddl}"
+            for col, ddl in TASK_MIGRATIONS
+        ]
+        stmts += [
+            f"ALTER TABLE settings ADD COLUMN IF NOT EXISTS {col} {ddl}"
+            for col, ddl in SETTINGS_MIGRATIONS
+        ]
+        with psycopg2.connect(DATABASE_URL) as conn:
+            with conn.cursor() as cur:
+                for stmt in stmts:
+                    cur.execute(stmt)
+            conn.commit()
+        return
+    with sqlite3.connect(DB_PATH) as conn:
+        for table, cols in (("tasks", TASK_MIGRATIONS), ("settings", SETTINGS_MIGRATIONS)):
+            existing = {
+                r[1] for r in conn.execute(f"PRAGMA table_info({table})")
+            }
+            for col, ddl in cols:
+                if col not in existing:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+        conn.commit()
 
 
 def now_iso():
@@ -194,7 +243,15 @@ def get_settings(user_id):
         row = db.execute(
             "SELECT * FROM settings WHERE user_id = ?", (user_id,)
         ).fetchone()
-    return dict(row)
+    settings = dict(row)
+    for key in ("filter_presets", "templates"):
+        try:
+            settings[key] = json.loads(settings.get(key) or "[]") or []
+        except (TypeError, ValueError):
+            settings[key] = []
+    if settings.get("shutdown_hour") is None:
+        settings["shutdown_hour"] = 18
+    return settings
 
 
 def serialize_task(row):
@@ -208,6 +265,13 @@ def serialize_task(row):
         "completed": bool(row["completed"]),
         "completed_at": row["completed_at"],
         "created_at": row["created_at"],
+        "position": row["position"] if "position" in row.keys() else 0,
+        "notes": row["notes"] if "notes" in row.keys() else None,
+        "list_name": row["list_name"] if "list_name" in row.keys() else None,
+        "duration_min": row["duration_min"] if "duration_min" in row.keys() else None,
+        "parent_id": row["parent_id"] if "parent_id" in row.keys() else None,
+        "recurrence": row["recurrence"] if "recurrence" in row.keys() else None,
+        "updated_at": row["updated_at"] if "updated_at" in row.keys() else None,
     }
 
 
@@ -217,6 +281,68 @@ def own_task_or_404(task_id):
         (task_id, session["user_id"]),
     ).fetchone()
     return row
+
+
+_HASHTAG_RE = re.compile(r"#([\w-]+)")
+_DURATION_RE = re.compile(r"\b(\d+(?:\.\d+)?)(min|mins|m|hrs|hr|h)\b", re.I)
+RECURRENCES = ("daily", "weekdays", "weekly", "monthly")
+
+
+def parse_inline_tokens(title):
+    """Extract '#list' and duration tokens ('30m', '1.5h') from a title."""
+    list_name = None
+    duration_min = None
+    m = _HASHTAG_RE.search(title)
+    if m:
+        list_name = m.group(1).lower()
+        title = (title[: m.start()] + " " + title[m.end() :]).strip()
+    m = _DURATION_RE.search(title)
+    if m:
+        value = float(m.group(1))
+        duration_min = int(round(value * (60 if m.group(2).lower().startswith("h") else 1)))
+        title = (title[: m.start()] + " " + title[m.end() :]).strip()
+    return re.sub(r"\s{2,}", " ", title).strip(), list_name, duration_min
+
+
+def create_task_record(db, user_id, data, due_date=None):
+    """Insert a task for user_id; returns the new row id or None."""
+    title = (data.get("title") or "").strip()
+    if not title:
+        return None
+    parsed_title, parsed_list, parsed_dur = parse_inline_tokens(title)
+    title = parsed_title or title
+    priority = data.get("priority") if data.get("priority") in PRIORITIES else "medium"
+    pos_row = db.execute(
+        "SELECT COALESCE(MAX(position), 0) + 1 AS p FROM tasks WHERE user_id = ?",
+        (user_id,),
+    ).fetchone()
+    position = pos_row["p"] if "p" in pos_row.keys() else 1
+    recurrence = data.get("recurrence")
+    new_id = insert_returning_id(
+        db,
+        """INSERT INTO tasks
+           (user_id, title, priority, due_date, due_time, remind_at,
+            notes, list_name, duration_min, position, recurrence,
+            parent_id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            user_id,
+            title,
+            priority,
+            data.get("due_date") or due_date,
+            data.get("due_time") or None,
+            data.get("remind_at") or None,
+            (data.get("notes") or "").strip() or None,
+            data.get("list_name") or parsed_list,
+            data.get("duration_min") or parsed_dur,
+            position,
+            recurrence if recurrence in RECURRENCES else None,
+            data.get("parent_id") or None,
+            now_iso(),
+            now_iso(),
+        ),
+    )
+    return new_id
 
 
 def insert_returning_id(db, sql, params):
@@ -448,26 +574,10 @@ def api_bootstrap():
 @login_required
 def api_create_task():
     data = request.get_json(force=True) or {}
-    title = (data.get("title") or "").strip()
-    if not title:
-        return jsonify({"error": "Title is required."}), 400
-    priority = data.get("priority") if data.get("priority") in PRIORITIES else "medium"
     db = get_db()
-    new_id = insert_returning_id(
-        db,
-        """INSERT INTO tasks
-           (user_id, title, priority, due_date, due_time, remind_at, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)""",
-        (
-            session["user_id"],
-            title,
-            priority,
-            data.get("due_date") or None,
-            data.get("due_time") or None,
-            data.get("remind_at") or None,
-            now_iso(),
-        ),
-    )
+    new_id = create_task_record(db, session["user_id"], data)
+    if new_id is None:
+        return jsonify({"error": "Title is required."}), 400
     db.commit()
     row = db.execute("SELECT * FROM tasks WHERE id = ?", (new_id,)).fetchone()
     return jsonify({"task": serialize_task(row)}), 201
@@ -498,6 +608,29 @@ def api_update_task(task_id):
     if "remind_at" in data:
         sets.append("remind_at = ?")
         vals.append(data["remind_at"] or None)
+    if "notes" in data:
+        sets.append("notes = ?")
+        vals.append((data["notes"] or "").strip() or None)
+    if "list_name" in data:
+        sets.append("list_name = ?")
+        vals.append((data["list_name"] or "").strip().lower() or None)
+    if "duration_min" in data:
+        dur = data["duration_min"]
+        sets.append("duration_min = ?")
+        vals.append(int(dur) if dur not in (None, "") else None)
+    if "parent_id" in data:
+        sets.append("parent_id = ?")
+        vals.append(data["parent_id"] or None)
+    if "recurrence" in data:
+        rec = data["recurrence"]
+        sets.append("recurrence = ?")
+        vals.append(rec if rec in RECURRENCES else None)
+    if "position" in data:
+        try:
+            sets.append("position = ?")
+            vals.append(int(data["position"]))
+        except (TypeError, ValueError):
+            pass
     if "completed" in data:
         sets.append("completed = ?")
         vals.append(1 if data["completed"] else 0)
@@ -508,6 +641,8 @@ def api_update_task(task_id):
             sets.append("completed_at = NULL")
     if not sets:
         return jsonify({"error": "Nothing to update."}), 400
+    sets.append("updated_at = ?")
+    vals.append(now_iso())
     vals.append(task_id)
     db.execute(f"UPDATE tasks SET {', '.join(sets)} WHERE id = ?", vals)
     db.commit()
@@ -553,6 +688,16 @@ def api_update_settings():
         "reminder_alerts": lambda v: 1 if v else 0,
         "default_snooze_minutes": lambda v: int(v)
         if str(v).isdigit() and 1 <= int(v) <= 1440
+        else None,
+        "shutdown_hour": lambda v: int(v)
+        if str(v).isdigit() and 0 <= int(v) <= 23
+        else None,
+        "hook_token": lambda v: str(v).strip()[:80] or None,
+        "filter_presets": lambda v: json.dumps(v)
+        if isinstance(v, list)
+        else None,
+        "templates": lambda v: json.dumps(v)
+        if isinstance(v, list)
         else None,
     }
     sets, vals = [], []
@@ -660,6 +805,291 @@ def api_ai_breakdown():
     except Exception:
         return jsonify({"error": "AI request failed. Try again."}), 503
     return jsonify({"subtasks": subtasks})
+
+
+# ---------- v2: reorder, lists, hooks, stats, templates, digest, backup ----------
+
+@app.route("/api/tasks/reorder", methods=["POST"])
+@login_required
+def api_reorder_tasks():
+    data = request.get_json(force=True) or {}
+    orders = data.get("orders")
+    if not isinstance(orders, list):
+        return jsonify({"error": "orders must be a list."}), 400
+    db = get_db()
+    ts = now_iso()
+    count = 0
+    for item in orders:
+        try:
+            task_id = int(item.get("id"))
+            position = int(item.get("position"))
+        except (TypeError, ValueError, AttributeError):
+            continue
+        cur = db.execute(
+            "UPDATE tasks SET position = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+            (position, ts, task_id, session["user_id"]),
+        )
+        count += cur.rowcount if cur.rowcount is not None else 0
+    db.commit()
+    return jsonify({"ok": True, "updated": count})
+
+
+@app.route("/api/stats/heatmap")
+@login_required
+def api_heatmap():
+    rows = get_db().execute(
+        """SELECT substr(completed_at, 1, 10) AS day, COUNT(*) AS c
+           FROM tasks
+           WHERE user_id = ? AND completed = 1 AND completed_at IS NOT NULL
+           GROUP BY day""",
+        (session["user_id"],),
+    ).fetchall()
+    return jsonify({"days": {r["day"]: r["c"] for r in rows}})
+
+
+@app.route("/api/hooks/<token>", methods=["POST"])
+def api_hook(token):
+    db = get_db()
+    row = db.execute(
+        "SELECT user_id FROM settings WHERE hook_token = ?", (token,)
+    ).fetchone()
+    if row is None or not token:
+        return jsonify({"error": "Invalid hook token."}), 404
+    data = request.get_json(force=True, silent=True) or {}
+    new_id = create_task_record(db, row["user_id"], data)
+    if new_id is None:
+        return jsonify({"error": "Title is required."}), 400
+    db.commit()
+    task = db.execute("SELECT * FROM tasks WHERE id = ?", (new_id,)).fetchone()
+    return jsonify({"task": serialize_task(task)}), 201
+
+
+def save_settings_json(db, user_id, key, value):
+    db.execute(
+        f"UPDATE settings SET {key} = ? WHERE user_id = ?",
+        (json.dumps(value), user_id),
+    )
+
+
+@app.route("/api/templates", methods=["POST"])
+@login_required
+def api_create_template():
+    data = request.get_json(force=True) or {}
+    name = (data.get("name") or "").strip()[:80]
+    items = data.get("items")
+    if not name or not isinstance(items, list) or not items:
+        return jsonify({"error": "Name and items are required."}), 400
+    clean = []
+    for it in items[:20]:
+        if not isinstance(it, dict):
+            continue
+        title = (it.get("title") or "").strip()[:200]
+        if not title:
+            continue
+        priority = it.get("priority") if it.get("priority") in PRIORITIES else "medium"
+        dur = it.get("duration_min")
+        clean.append({
+            "title": title,
+            "priority": priority,
+            "duration_min": int(dur) if dur else None,
+        })
+    if not clean:
+        return jsonify({"error": "No valid items."}), 400
+    db = get_db()
+    settings = get_settings(session["user_id"])
+    templates = settings["templates"]
+    template = {"id": uuid.uuid4().hex[:10], "name": name, "items": clean}
+    templates.append(template)
+    save_settings_json(db, session["user_id"], "templates", templates)
+    db.commit()
+    return jsonify({"template": template}), 201
+
+
+@app.route("/api/templates/<tid>", methods=["DELETE"])
+@login_required
+def api_delete_template(tid):
+    db = get_db()
+    settings = get_settings(session["user_id"])
+    templates = [t for t in settings["templates"] if t.get("id") != tid]
+    if len(templates) == len(settings["templates"]):
+        return jsonify({"error": "Not found."}), 404
+    save_settings_json(db, session["user_id"], "templates", templates)
+    db.commit()
+    return jsonify({"ok": True})
+
+
+@app.route("/api/templates/<tid>/apply", methods=["POST"])
+@login_required
+def api_apply_template(tid):
+    settings = get_settings(session["user_id"])
+    template = next((t for t in settings["templates"] if t.get("id") == tid), None)
+    if template is None:
+        return jsonify({"error": "Not found."}), 404
+    db = get_db()
+    today = datetime.now().date().isoformat()
+    created = 0
+    for item in template.get("items", []):
+        new_id = create_task_record(
+            db,
+            session["user_id"],
+            {
+                "title": item.get("title", ""),
+                "priority": item.get("priority", "medium"),
+                "duration_min": item.get("duration_min"),
+                "due_date": today,
+            },
+        )
+        created += 1 if new_id else 0
+    db.commit()
+    return jsonify({"ok": True, "created": created})
+
+
+@app.route("/api/ai/digest", methods=["POST"])
+@login_required
+def api_ai_digest():
+    guard = ai_guard()
+    if guard:
+        return guard
+    db = get_db()
+    rows = db.execute(
+        """SELECT id, title, priority, due_date FROM tasks
+           WHERE user_id = ? AND completed = 0
+           ORDER BY due_date IS NULL, due_date, position ASC, id DESC
+           LIMIT 30""",
+        (session["user_id"],),
+    ).fetchall()
+    if not rows:
+        return jsonify({"must_do": [], "defer": [], "drop": []})
+    tasks_json = json.dumps(
+        [
+            {"id": r["id"], "title": r["title"], "priority": r["priority"],
+             "due_date": r["due_date"]}
+            for r in rows
+        ]
+    )
+    system = (
+        "You are a productivity coach planning the user's day. "
+        "Given a JSON array of open tasks, return ONLY a JSON object with "
+        'keys "must_do", "defer", "drop" — each an array of task titles '
+        "(copy titles verbatim). must_do: top priorities for today; "
+        "defer: important but not urgent; drop: stale or low-value. "
+        "No markdown, no commentary."
+    )
+    try:
+        raw = call_openrouter(system, tasks_json)
+        payload = extract_json(raw)
+    except Exception:
+        return jsonify({"error": "AI request failed. Try again."}), 503
+    out = {}
+    for key in ("must_do", "defer", "drop"):
+        val = payload.get(key) if isinstance(payload, dict) else None
+        out[key] = [str(t)[:200] for t in val][:10] if isinstance(val, list) else []
+    return jsonify(out)
+
+
+@app.route("/api/backup")
+@login_required
+def api_backup():
+    db = get_db()
+    rows = db.execute(
+        "SELECT * FROM tasks WHERE user_id = ? ORDER BY created_at",
+        (session["user_id"],),
+    ).fetchall()
+    settings = get_settings(session["user_id"])
+    payload = {
+        "exported_at": now_iso(),
+        "tasks": [serialize_task(r) for r in rows],
+        "settings": settings,
+        "filter_presets": settings["filter_presets"],
+        "templates": settings["templates"],
+    }
+    return send_file(
+        io.BytesIO(json.dumps(payload, indent=2).encode("utf-8")),
+        mimetype="application/json",
+        as_attachment=True,
+        download_name="desmon-backup.json",
+    )
+
+
+@app.route("/api/backup/restore", methods=["POST"])
+@login_required
+def api_backup_restore():
+    data = request.get_json(force=True) or {}
+    tasks = data.get("tasks")
+    if not isinstance(tasks, list):
+        return jsonify({"error": "Backup must contain a tasks array."}), 400
+    db = get_db()
+    user_id = session["user_id"]
+    created = 0
+    for t in tasks[:1000]:
+        if not isinstance(t, dict):
+            continue
+        title = (t.get("title") or "").strip()
+        if not title:
+            continue
+        priority = t.get("priority") if t.get("priority") in PRIORITIES else "medium"
+        completed = 1 if t.get("completed") else 0
+        new_id = insert_returning_id(
+            db,
+            """INSERT INTO tasks
+               (user_id, title, priority, due_date, due_time, remind_at,
+                notes, list_name, duration_min, position, recurrence,
+                completed, completed_at, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                user_id,
+                title[:300],
+                priority,
+                t.get("due_date") or None,
+                t.get("due_time") or None,
+                t.get("remind_at") or None,
+                (t.get("notes") or "")[:4000] or None,
+                (t.get("list_name") or "")[:80].lower() or None,
+                t.get("duration_min") or None,
+                t.get("position") or 0,
+                t.get("recurrence") if t.get("recurrence") in RECURRENCES else None,
+                completed,
+                t.get("completed_at") or None,
+                t.get("created_at") or now_iso(),
+                now_iso(),
+            ),
+        )
+        created += 1 if new_id else 0
+
+    settings = get_settings(user_id)
+    presets = data.get("filter_presets")
+    if isinstance(presets, list):
+        merged = {p.get("name"): p for p in settings["filter_presets"] if isinstance(p, dict)}
+        for p in presets[:50]:
+            if isinstance(p, dict) and p.get("name"):
+                merged[str(p["name"])[:60]] = {
+                    "name": str(p["name"])[:60],
+                    "query": str(p.get("query") or "")[:200],
+                    "filter": str(p.get("filter") or "all"),
+                }
+        save_settings_json(db, user_id, "filter_presets", list(merged.values()))
+
+    templates = data.get("templates")
+    if isinstance(templates, list):
+        existing = {t.get("id"): t for t in settings["templates"] if isinstance(t, dict)}
+        for t in templates[:100]:
+            if not isinstance(t, dict) or not t.get("name"):
+                continue
+            tid = str(t.get("id") or uuid.uuid4().hex[:10])[:20]
+            items = []
+            for it in (t.get("items") or [])[:20]:
+                if isinstance(it, dict) and (it.get("title") or "").strip():
+                    items.append({
+                        "title": str(it["title"]).strip()[:200],
+                        "priority": it.get("priority") if it.get("priority") in PRIORITIES else "medium",
+                        "duration_min": it.get("duration_min") or None,
+                    })
+            if items:
+                existing[tid] = {"id": tid, "name": str(t["name"])[:80], "items": items}
+        save_settings_json(db, user_id, "templates", list(existing.values()))
+
+    db.commit()
+    return jsonify({"ok": True, "tasks": created})
 
 
 init_db()

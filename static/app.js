@@ -11,6 +11,14 @@ const state = {
   aiEnabled: false,
   focusIndex: -1,
   navIds: [],
+  listFilter: null,
+  openNotes: new Set(),
+  chordArmed: false,
+  chordTimer: null,
+  heatmap: null,
+  pomo: { taskId: null, running: false, remaining: 25 * 60, timer: null, title: "" },
+  shutdownItems: [],
+  shutdownIdx: 0,
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -134,6 +142,53 @@ function prioDot(p) {
   return `<span class="prio-badge prio-${esc(p)}" title="${esc(p)} priority">${esc(label)}</span>`;
 }
 
+function fmtDur(min) {
+  if (!min || min <= 0) return "";
+  const h = Math.floor(min / 60);
+  const m = min % 60;
+  return h ? (m ? `${h}h ${m}m` : `${h}h`) : `${m}m`;
+}
+
+const LIST_COLORS = ["#22C55E", "#F59E0B", "#F87171", "#777777"];
+
+function listColor(name) {
+  let h = 0;
+  for (const c of String(name)) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return LIST_COLORS[h % LIST_COLORS.length];
+}
+
+function inList(t) {
+  return !state.listFilter || t.list_name === state.listFilter;
+}
+
+function ageDays(t) {
+  const ref = t.updated_at || t.created_at;
+  if (!ref) return 0;
+  return Math.floor((Date.now() - new Date(ref).getTime()) / 86400000);
+}
+
+function parseInlineClient(raw) {
+  let title = raw;
+  let listName = null;
+  let durationMin = null;
+  const hm = title.match(/#([\w-]+)/);
+  if (hm) {
+    listName = hm[1].toLowerCase();
+    title = title.replace(hm[0], " ");
+  }
+  const dm = title.match(/\b(\d+(?:\.\d+)?)(min|mins|m|hrs|hr|h)\b/i);
+  if (dm) {
+    const v = parseFloat(dm[1]);
+    durationMin = Math.round(v * (dm[2].toLowerCase().startsWith("h") ? 60 : 1));
+    title = title.replace(dm[0], " ");
+  }
+  return {
+    title: title.replace(/\s{2,}/g, " ").trim(),
+    list_name: listName,
+    duration_min: durationMin,
+  };
+}
+
 /* ---------- Task row rendering ---------- */
 
 function normDateTime(v) {
@@ -153,6 +208,8 @@ function taskEditForm(t) {
       <input type="date" name="due_date" value="${esc(t.due_date || "")}" title="Due date" />
       <input type="time" name="due_time" value="${esc(t.due_time || "")}" title="Due time" />
       <input type="datetime-local" name="remind_at" value="${esc((t.remind_at || "").slice(0, 16))}" title="Remind at" />
+      <input type="text" name="list_name" value="${esc(t.list_name || "")}" placeholder="#list" title="List name" />
+      <input type="number" name="duration_min" value="${t.duration_min || ""}" placeholder="min" title="Duration (minutes)" min="0" step="5" />
       <div class="edit-chips">
         <button type="button" class="chip" data-chip="today">Today</button>
         <button type="button" class="chip" data-chip="tomorrow">Tomorrow</button>
@@ -172,12 +229,20 @@ function taskRow(t, opts = {}) {
   const due = fmtDue(t);
   if (due) meta.push(due);
   if (t.remind_at && !t.completed) meta.push(`<span>🔔 ${esc(fmtRemind(t.remind_at))}</span>`);
+  if (t.duration_min) meta.push(`<span class="dur">${esc(fmtDur(t.duration_min))}</span>`);
+  if (t.list_name) meta.push(`<span class="list-tag"><span class="list-dot" style="background:${listColor(t.list_name)}"></span>${esc(t.list_name)}</span>`);
+  if (!t.completed && !t.due_date) {
+    const age = ageDays(t);
+    if (age > 14) meta.push(`<span class="age-badge${age > 30 ? " old" : ""}">${age}d old</span>`);
+  }
   if (t.completed && t.completed_at) {
     const d = new Date(t.completed_at);
     meta.push(`<span>Done ${d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</span>`);
   }
 
   let actions = `<button class="btn-mini" data-action="edit" data-id="${t.id}">Edit</button>`;
+  const notesOpen = state.openNotes.has(t.id);
+  actions += `<button class="btn-mini btn-icon" data-action="notes" data-id="${t.id}" title="Notes">${notesOpen ? "−" : "+"}</button>`;
   if (t.completed) {
     actions += `<button class="btn-mini" data-action="restore" data-id="${t.id}">Restore</button>`;
   } else {
@@ -187,15 +252,22 @@ function taskRow(t, opts = {}) {
       <button class="btn-mini danger" data-action="delete" data-id="${t.id}">Delete</button>`;
   }
 
+  const notesDrawer = notesOpen
+    ? `<div class="task-notes"><textarea data-id="${t.id}" placeholder="Notes (markdown ok)…">${esc(t.notes || "")}</textarea></div>`
+    : "";
+
   return `
-    <div class="task-row ${t.completed ? "completed" : ""}" data-id="${t.id}">
-      <button class="checkbox ${t.completed ? "checked" : ""}" data-action="toggle" data-id="${t.id}" aria-label="Toggle complete"></button>
-      ${prioDot(t.priority)}
-      <div class="task-body">
-        <div class="task-title">${esc(t.title)}</div>
-        ${meta.length ? `<div class="task-meta">${meta.join("")}</div>` : ""}
+    <div class="task-item">
+      <div class="task-row ${t.completed ? "completed" : ""} ${state.pomo.taskId === t.id ? "focus-row" : ""}" data-id="${t.id}" draggable="true">
+        <button class="checkbox ${t.completed ? "checked" : ""}" data-action="toggle" data-id="${t.id}" aria-label="Toggle complete"></button>
+        ${prioDot(t.priority)}
+        <div class="task-body">
+          <div class="task-title">${esc(t.title)}</div>
+          ${meta.length ? `<div class="task-meta">${meta.join("")}</div>` : ""}
+        </div>
+        <div class="task-actions">${actions}</div>
       </div>
-      <div class="task-actions">${actions}</div>
+      ${notesDrawer}
     </div>`;
 }
 
@@ -209,6 +281,15 @@ function passesFilters(t, filter, search) {
   }
 }
 
+function posSort(a, b) {
+  return (a.position || 0) - (b.position || 0) || b.id - a.id;
+}
+
+function todayTasksOpen() {
+  const today = todayStr();
+  return activeTasks().filter((t) => !t.due_date || t.due_date <= today);
+}
+
 /* ---------- Views ---------- */
 
 function activeTasks() {
@@ -218,10 +299,10 @@ function activeTasks() {
 function renderToday() {
   const q = state.searches.today.toLowerCase();
   const filter = state.filters.today;
-  const tasks = activeTasks()
-    .filter((t) => !t.due_date || t.due_date <= todayStr())
+  const tasks = todayTasksOpen()
+    .filter((t) => inList(t))
     .filter((t) => passesFilters(t, filter, q))
-    .sort((a, b) => (a.due_date || "9999").localeCompare(b.due_date || "9999"));
+    .sort(posSort);
   $("#list-today").innerHTML = tasks.map((t) => taskRow(t)).join("");
   $("#empty-today").hidden = tasks.length > 0;
 }
@@ -233,14 +314,11 @@ function renderAll() {
   const groups = { today: [], upcoming: [], backlog: [] };
   for (const t of state.tasks) {
     if (t.completed && !showCompleted) continue;
+    if (!inList(t)) continue;
     if (!passesFilters(t, filter, q)) continue;
     groups[dueGroup(t)].push(t);
   }
-  const sorter = (a, b) =>
-    (a.due_date || "9999").localeCompare(b.due_date || "9999") ||
-    (a.due_time || "").localeCompare(b.due_time || "") ||
-    a.created_at.localeCompare(b.created_at);
-  Object.values(groups).forEach((g) => g.sort(sorter));
+  Object.values(groups).forEach((g) => g.sort(posSort));
 
   const names = { today: "TODAY", upcoming: "UPCOMING", backlog: "BACKLOG" };
   $("#groups-all").innerHTML = Object.entries(groups)
@@ -254,7 +332,7 @@ function renderAll() {
 function renderReminders() {
   const now = nowIso();
   const rem = activeTasks()
-    .filter((t) => t.remind_at)
+    .filter((t) => t.remind_at && inList(t))
     .sort((a, b) => a.remind_at.localeCompare(b.remind_at));
   const overdue = rem.filter((t) => (t.remind_at + ":00").slice(0, 19) < now || t.remind_at < now);
   const upcoming = rem.filter((t) => !overdue.includes(t));
@@ -282,11 +360,31 @@ function renderReminders() {
 
 function renderCompleted() {
   const list = state.tasks
-    .filter((t) => t.completed)
+    .filter((t) => t.completed && inList(t))
     .sort((a, b) => (b.completed_at || "").localeCompare(a.completed_at || ""));
   $("#list-completed").innerHTML = list.map((t) => taskRow(t)).join("");
   $("#empty-completed").hidden = list.length > 0;
   $("#completed-sub").textContent = `${list.length} completed task${list.length === 1 ? "" : "s"}.`;
+  renderHeatmap();
+}
+
+function renderHeatmap() {
+  const el = $("#heatmap");
+  if (!el || !state.heatmap) return;
+  const days = state.heatmap;
+  const cells = [];
+  const end = new Date();
+  end.setHours(0, 0, 0, 0);
+  const start = new Date(end.getTime() - 111 * 86400000);
+  // align start to Sunday (GitHub-style columns = weeks)
+  start.setDate(start.getDate() - start.getDay());
+  for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
+    const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const c = days[iso] || 0;
+    const lvl = c === 0 ? 0 : c === 1 ? 1 : c <= 3 ? 2 : 3;
+    cells.push(`<span class="hm-cell lvl-${lvl}" title="${iso}: ${c} completion${c === 1 ? "" : "s"}"></span>`);
+  }
+  el.innerHTML = `<div class="hm-label">Last 16 weeks</div><div class="hm-grid">${cells.join("")}</div>`;
 }
 
 function renderSidebar() {
@@ -310,8 +408,24 @@ function renderSidebar() {
   $("#today-date").textContent = d.toLocaleDateString(undefined, {
     weekday: "long", month: "long", day: "numeric",
   });
-  $("#today-sub").textContent = `${active.length} active task${active.length === 1 ? "" : "s"} · ${reminders} reminder${reminders === 1 ? "" : "s"}`;
+  const mins = todayTasksOpen().reduce((s, t) => s + (t.duration_min || 0), 0);
+  const durTxt = mins ? ` · ${fmtDur(mins)} left` : "";
+  $("#today-sub").textContent = `${active.length} active task${active.length === 1 ? "" : "s"}${durTxt} · ${reminders} reminder${reminders === 1 ? "" : "s"}`;
   $("#all-sub").textContent = `${active.length} active · ${completed.length} completed`;
+
+  // LISTS section
+  const counts = {};
+  for (const t of activeTasks()) {
+    if (t.list_name) counts[t.list_name] = (counts[t.list_name] || 0) + 1;
+  }
+  $("#lists-nav").innerHTML = Object.entries(counts)
+    .sort((a, b) => b[1] - a[1])
+    .map(([name, n]) => `
+      <button class="nav-item list-nav ${state.listFilter === name ? "active" : ""}" data-list="${esc(name)}">
+        <span class="nav-label"><span class="list-dot" style="background:${listColor(name)}"></span>${esc(name)}</span>
+        <span class="nav-count">${n}</span>
+      </button>`)
+    .join("");
 }
 
 const NAV_VIEWS = ["today", "all", "completed"];
@@ -340,7 +454,530 @@ function render() {
   else if (state.view === "all") renderAll();
   else if (state.view === "reminders") renderReminders();
   else if (state.view === "completed") renderCompleted();
+  else if (state.view === "settings") renderTemplatesSettings();
+  renderPresets();
+  updateListChips();
   updateNav();
+}
+
+/* ---------- v2 helpers ---------- */
+
+function renderPresets() {
+  const presets = state.settings.filter_presets || [];
+  for (const v of ["today", "all"]) {
+    const el = $(`#presets-${v}`);
+    if (!el) continue;
+    el.innerHTML = presets
+      .map((p) => `<button class="pill preset" data-preset="${esc(p.name)}" title="${esc(p.query || "")}">${esc(p.name)}</button>`)
+      .join("");
+  }
+}
+
+function applyPreset(name) {
+  const p = (state.settings.filter_presets || []).find((x) => x.name === name);
+  if (!p) return;
+  const v = state.view === "all" ? "all" : "today";
+  state.searches[v] = p.query || "";
+  state.filters[v] = p.filter || "all";
+  const s = $(`#search-${v}`);
+  if (s) s.value = state.searches[v];
+  $$("#pills-" + v + " .pill").forEach((el) =>
+    el.classList.toggle("active", el.dataset.filter === state.filters[v]));
+  render();
+}
+
+async function savePreset(view) {
+  const name = (prompt("Preset name:") || "").trim();
+  if (!name) return;
+  const presets = (state.settings.filter_presets || []).filter((p) => p.name !== name);
+  presets.push({
+    name,
+    query: state.searches[view] || "",
+    filter: state.filters[view] || "all",
+  });
+  try {
+    const data = await api("/api/settings", {
+      method: "POST",
+      body: JSON.stringify({ filter_presets: presets }),
+    });
+    state.settings = data.settings;
+    renderPresets();
+    toast(`Preset "${name}" saved`);
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function deletePreset(name) {
+  const presets = (state.settings.filter_presets || []).filter((p) => p.name !== name);
+  try {
+    const data = await api("/api/settings", {
+      method: "POST",
+      body: JSON.stringify({ filter_presets: presets }),
+    });
+    state.settings = data.settings;
+    renderPresets();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+function updateListChips() {
+  for (const v of ["today", "all"]) {
+    const el = $(`#list-chip-${v}`);
+    if (!el) continue;
+    if (state.listFilter && (v === state.view || true)) {
+      el.hidden = false;
+      el.innerHTML = `LIST: <strong>${esc(state.listFilter)}</strong> <button class="chip" data-clear-list>×</button>`;
+    } else {
+      el.hidden = true;
+    }
+  }
+}
+
+function clearListFilter() {
+  state.listFilter = null;
+  render();
+}
+
+/* ---------- Reorder ---------- */
+
+function persistOrder(ids) {
+  const orders = ids.map((id, i) => ({ id, position: i }));
+  api("/api/tasks/reorder", {
+    method: "POST",
+    body: JSON.stringify({ orders }),
+  })
+    .then(() => {
+      ids.forEach((id, i) => {
+        const t = state.tasks.find((x) => x.id === id);
+        if (t) t.position = i;
+      });
+      render();
+    })
+    .catch((e) => toast(e.message, true));
+}
+
+function reorderListFromKeyboard(id, dir) {
+  const rowEl = document.querySelector(`.task-row[data-id="${id}"]`);
+  const listEl = rowEl && rowEl.closest(".task-list");
+  if (!listEl) return;
+  const ids = Array.from(listEl.querySelectorAll(".task-row[data-id]"))
+    .map((r) => Number(r.dataset.id));
+  const i = ids.indexOf(id);
+  const j = i + dir;
+  if (i < 0 || j < 0 || j >= ids.length) return;
+  [ids[i], ids[j]] = [ids[j], ids[i]];
+  persistOrder(ids);
+}
+
+/* ---------- Drag & drop ---------- */
+
+function initDnD() {
+  let dragId = null;
+  document.addEventListener("dragstart", (e) => {
+    const row = e.target.closest(".task-row");
+    if (!row || state.editingId !== null) return;
+    dragId = Number(row.dataset.id);
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData("text/plain", String(dragId));
+  });
+  document.addEventListener("dragover", (e) => {
+    const row = e.target.closest(".task-row");
+    if (!row || dragId === null) return;
+    e.preventDefault();
+    const rect = row.getBoundingClientRect();
+    const before = e.clientY < rect.top + rect.height / 2;
+    row.classList.toggle("drop-before", before);
+    row.classList.toggle("drop-after", !before);
+    row.dataset.dropBefore = before ? "1" : "";
+  });
+  document.addEventListener("dragleave", (e) => {
+    const row = e.target.closest(".task-row");
+    if (row) {
+      row.classList.remove("drop-before", "drop-after");
+      delete row.dataset.dropBefore;
+    }
+  });
+  document.addEventListener("drop", (e) => {
+    const row = e.target.closest(".task-row");
+    const listEl = e.target.closest(".task-list");
+    if (dragId === null || !listEl) return;
+    e.preventDefault();
+    const scope = listEl;
+    let ids = Array.from(scope.querySelectorAll(".task-row[data-id]"))
+      .map((r) => Number(r.dataset.id))
+      .filter((id) => state.tasks.some((t) => t.id === id));
+    ids = ids.filter((id) => id !== dragId);
+    let idx = ids.length;
+    if (row) {
+      const targetId = Number(row.dataset.id);
+      const ti = ids.indexOf(targetId);
+      idx = ti < 0 ? ids.length : ti + (row.dataset.dropBefore === "1" ? 0 : 1);
+    }
+    ids.splice(idx, 0, dragId);
+    document.querySelectorAll(".drop-before,.drop-after").forEach((el) =>
+      el.classList.remove("drop-before", "drop-after"));
+    dragId = null;
+    persistOrder(ids);
+  });
+  document.addEventListener("dragend", () => {
+    dragId = null;
+    document.querySelectorAll(".drop-before,.drop-after").forEach((el) =>
+      el.classList.remove("drop-before", "drop-after"));
+  });
+}
+
+/* ---------- Notes drawer ---------- */
+
+function toggleNotes(id) {
+  if (state.openNotes.has(id)) state.openNotes.delete(id);
+  else state.openNotes.add(id);
+  render();
+  const ta = document.querySelector(`.task-notes textarea[data-id="${id}"]`);
+  if (ta) ta.focus();
+}
+
+function saveNote(textarea) {
+  const id = Number(textarea.dataset.id);
+  const value = textarea.value;
+  const t = state.tasks.find((x) => x.id === id);
+  if (t && (t.notes || "") === value) return;
+  patchTask(id, { notes: value })
+    .then((data) => {
+      replaceTask(data.task);
+      if (t) t.notes = data.task.notes;
+    })
+    .catch((e) => toast(e.message, true));
+}
+
+/* ---------- Pomodoro / focus ---------- */
+
+function fmtClock(sec) {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
+function pomoTick() {
+  const p = state.pomo;
+  if (!p.running) return;
+  p.remaining -= 1;
+  $("#pomo-time").textContent = fmtClock(Math.max(0, p.remaining));
+  const t = state.tasks.find((x) => x.id === p.taskId);
+  document.title = `${fmtClock(Math.max(0, p.remaining))} · ${t ? t.title : "Focus"}`;
+  if (p.remaining <= 0) {
+    stopPomo();
+    toast("Focus session complete");
+  }
+}
+
+function startPomo() {
+  const p = state.pomo;
+  p.running = true;
+  $("#pomo-toggle").textContent = "Pause";
+  p.timer = setInterval(pomoTick, 1000);
+  pomoTick();
+}
+
+function pausePomo() {
+  const p = state.pomo;
+  p.running = false;
+  clearInterval(p.timer);
+  $("#pomo-toggle").textContent = "Start";
+  document.title = document.title.replace(/^\d{2}:\d{2} · /, "");
+}
+
+function stopPomo() {
+  const p = state.pomo;
+  p.running = false;
+  clearInterval(p.timer);
+  p.taskId = null;
+  p.remaining = 25 * 60;
+  document.body.classList.remove("focus-mode");
+  $("#pomodoro").hidden = true;
+  $("#pomo-time").textContent = "25:00";
+  $("#pomo-toggle").textContent = "Start";
+  document.title = document.title.replace(/^\d{2}:\d{2} · /, "");
+  render();
+}
+
+function toggleFocus(id) {
+  if (state.pomo.taskId === id && !$("#pomodoro").hidden) {
+    stopPomo();
+    return;
+  }
+  const t = state.tasks.find((x) => x.id === id);
+  if (!t) return;
+  state.pomo.taskId = id;
+  state.pomo.remaining = 25 * 60;
+  state.pomo.running = false;
+  clearInterval(state.pomo.timer);
+  document.body.classList.add("focus-mode");
+  $("#pomodoro").hidden = false;
+  $("#pomo-time").textContent = "25:00";
+  $("#pomo-task").textContent = t.title;
+  $("#pomo-toggle").textContent = "Start";
+  document.title = `Focus · ${t.title}`;
+  render();
+}
+
+/* ---------- Shutdown ritual ---------- */
+
+function openShutdown() {
+  state.shutdownItems = todayTasksOpen().slice();
+  state.shutdownIdx = 0;
+  renderShutdownList();
+  $("#shutdown-modal").hidden = false;
+  sessionStorage.setItem("shutdown-dismissed-" + todayStr(), "1");
+}
+
+function renderShutdownList() {
+  const items = state.shutdownItems;
+  $("#shutdown-empty").hidden = items.length > 0;
+  $("#shutdown-list").innerHTML = items
+    .map((t, i) => `
+      <div class="shutdown-row ${i === state.shutdownIdx ? "current" : ""}" data-id="${t.id}">
+        <span class="task-title">${esc(t.title)}</span>
+        <span class="task-meta">${esc(fmtDue(t) || "no date")}</span>
+      </div>`)
+    .join("");
+}
+
+async function shutdownAction(kind) {
+  const t = state.shutdownItems[state.shutdownIdx];
+  if (!t) return;
+  try {
+    if (kind === "m") {
+      const d = new Date(Date.now() + 86400000);
+      const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+      const data = await patchTask(t.id, { due_date: iso });
+      replaceTask(data.task);
+    } else if (kind === "b") {
+      const data = await patchTask(t.id, { due_date: null });
+      replaceTask(data.task);
+    } else if (kind === "x") {
+      const data = await patchTask(t.id, { completed: true });
+      replaceTask(data.task);
+    }
+    state.shutdownItems.splice(state.shutdownIdx, 1);
+    if (state.shutdownIdx >= state.shutdownItems.length) state.shutdownIdx = 0;
+    renderShutdownList();
+    render();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+function handleShutdownKey(e) {
+  if ($("#shutdown-modal").hidden) return false;
+  const k = (e.key || "").toLowerCase();
+  if (k === "escape") {
+    $("#shutdown-modal").hidden = true;
+    return true;
+  }
+  if (k === "m" || k === "b" || k === "x") {
+    e.preventDefault();
+    shutdownAction(k);
+    return true;
+  }
+  return true; // swallow all keys while modal open
+}
+
+function maybeShowShutdownBanner() {
+  const banner = $("#shutdown-banner");
+  if (!banner) return;
+  const hour = Number(state.settings.shutdown_hour ?? 18);
+  const open = todayTasksOpen().length;
+  const dismissed = sessionStorage.getItem("shutdown-dismissed-" + todayStr());
+  if (new Date().getHours() >= hour && open > 0 && !dismissed) {
+    $("#shutdown-banner-text").textContent =
+      `Past ${hour}:00 — ${open} task${open === 1 ? "" : "s"} still open today.`;
+    banner.hidden = false;
+  } else {
+    banner.hidden = true;
+  }
+}
+
+/* ---------- Templates ---------- */
+
+function parseTemplateLines(text) {
+  return text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const parts = line.split("|").map((s) => s.trim());
+      const title = parts[0] || "";
+      const priority = ["low", "medium", "high"].includes((parts[1] || "").toLowerCase())
+        ? parts[1].toLowerCase()
+        : "medium";
+      const dm = (parts[2] || "").match(/(\d+(?:\.\d+)?)/);
+      const inline = parseInlineClient(title);
+      return {
+        title: inline.title || title,
+        priority,
+        duration_min: dm ? Math.round(parseFloat(dm[1])) : inline.duration_min,
+      };
+    })
+    .filter((it) => it.title);
+}
+
+function templateCard(t, inSettings) {
+  const items = (t.items || []).map((it) => esc(it.title)).join(" · ");
+  return `
+    <div class="tpl-card">
+      <div class="tpl-head">
+        <strong>${esc(t.name)}</strong>
+        <span class="task-meta">${(t.items || []).length} tasks</span>
+      </div>
+      <div class="tpl-items">${items}</div>
+      <div class="tpl-actions">
+        <button class="btn-mini" data-tpl-apply="${esc(t.id)}">Apply</button>
+        ${inSettings ? `<button class="btn-mini danger" data-tpl-del="${esc(t.id)}">Delete</button>` : ""}
+      </div>
+    </div>`;
+}
+
+function renderTemplatesSettings() {
+  const el = $("#templates-list");
+  if (!el) return;
+  const tpls = state.settings.templates || [];
+  el.innerHTML = tpls.length
+    ? tpls.map((t) => templateCard(t, true)).join("")
+    : `<div class="empty" style="padding:12px 0">No templates yet.</div>`;
+}
+
+function openTemplatesModal() {
+  const body = $("#templates-modal-body");
+  const tpls = state.settings.templates || [];
+  body.innerHTML = tpls.length
+    ? tpls.map((t) => templateCard(t, false)).join("")
+    : `<div class="empty">No templates yet — create one in Settings.</div>`;
+  $("#templates-modal").hidden = false;
+}
+
+async function applyTemplate(id) {
+  try {
+    const data = await api(`/api/templates/${id}/apply`, { method: "POST" });
+    toast(`Added ${data.created} tasks for today`);
+    const boot = await api("/api/bootstrap");
+    state.tasks = boot.tasks;
+    state.settings = boot.settings;
+    $("#templates-modal").hidden = true;
+    render();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function createTemplate() {
+  const name = ($("#tpl-name").value || "").trim();
+  const items = parseTemplateLines($("#tpl-items").value);
+  if (!name || !items.length) {
+    toast("Need a name and at least one task line.", true);
+    return;
+  }
+  try {
+    await api("/api/templates", {
+      method: "POST",
+      body: JSON.stringify({ name, items }),
+    });
+    const boot = await api("/api/bootstrap");
+    state.settings = boot.settings;
+    $("#tpl-name").value = "";
+    $("#tpl-items").value = "";
+    renderTemplatesSettings();
+    toast("Template saved");
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function deleteTemplate(id) {
+  try {
+    await api(`/api/templates/${id}`, { method: "DELETE" });
+    const boot = await api("/api/bootstrap");
+    state.settings = boot.settings;
+    renderTemplatesSettings();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+/* ---------- Digest ---------- */
+
+async function runDigest() {
+  $("#digest-body").innerHTML = `<div class="empty">Thinking…</div>`;
+  $("#digest-modal").hidden = false;
+  try {
+    const data = await api("/api/ai/digest", { method: "POST", body: "{}" });
+    const col = (title, items, cls) => `
+      <div class="digest-col">
+        <div class="digest-title ${cls}">${title}</div>
+        ${(items || []).map((t) => `<div class="digest-item">${esc(t)}</div>`).join("") || `<div class="task-meta">—</div>`}
+      </div>`;
+    $("#digest-body").innerHTML =
+      col("Must do", data.must_do, "must") +
+      col("Defer", data.defer, "defer") +
+      col("Drop", data.drop, "drop");
+  } catch (e) {
+    $("#digest-modal").hidden = true;
+    toast(e.message, true);
+  }
+}
+
+/* ---------- Webhook UI ---------- */
+
+function renderHookUI() {
+  const token = state.settings.hook_token || "";
+  $("#hook-token").textContent = token ? token.slice(0, 8) + "…" + token.slice(-4) : "not set";
+  const base = `${location.origin}/api/hooks/`;
+  $("#hook-url").textContent = token ? base + token : "";
+  $("#hook-curl").textContent = token
+    ? `curl -X POST ${base}${token} \\\n  -H "Content-Type: application/json" \\\n  -d '{"title":"Buy milk","priority":"high","list_name":"groceries","duration_min":15}'`
+    : "Generate a token to see the curl example.";
+}
+
+async function regenHook() {
+  const arr = new Uint8Array(16);
+  crypto.getRandomValues(arr);
+  const token = Array.from(arr, (b) => b.toString(16).padStart(2, "0")).join("");
+  try {
+    const data = await api("/api/settings", {
+      method: "POST",
+      body: JSON.stringify({ hook_token: token }),
+    });
+    state.settings = data.settings;
+    renderHookUI();
+    toast("Hook token regenerated — old links stop working");
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+/* ---------- Backup / restore ---------- */
+
+async function restoreBackup(file) {
+  try {
+    const text = await file.text();
+    const payload = JSON.parse(text);
+    if (!payload || !Array.isArray(payload.tasks)) {
+      toast("Not a Desmon backup file.", true);
+      return;
+    }
+    const data = await api("/api/backup/restore", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    toast(`Restored ${data.tasks} tasks`);
+    const boot = await api("/api/bootstrap");
+    state.tasks = boot.tasks;
+    state.settings = boot.settings;
+    render();
+  } catch (e) {
+    toast(e.message || "Restore failed.", true);
+  }
 }
 
 function switchView(view) {
@@ -363,6 +1000,7 @@ function applySettingsToUI() {
   $("#set-keyboard").checked = !!s.keyboard_shortcuts;
   $("#set-reminder-alerts").checked = !!s.reminder_alerts;
   $("#set-snooze").value = String(s.default_snooze_minutes || 15);
+  $("#set-shutdown-hour").value = String(s.shutdown_hour ?? 18);
 }
 
 async function saveSetting(key, value) {
@@ -404,7 +1042,8 @@ async function addTask(form) {
   const rawTitle = (fd.get("title") || "").trim();
   if (!rawTitle) return;
   const parsed = parseQuickTitle(rawTitle);
-  const title = parsed.title || rawTitle;
+  const inline = parseInlineClient(parsed.title || rawTitle);
+  const title = inline.title || parsed.title || rawTitle;
   const remind = fd.get("remind_at");
   const payload = {
     title,
@@ -412,6 +1051,8 @@ async function addTask(form) {
     due_date: parsed.due_date || fd.get("due_date") || null,
     due_time: fd.get("due_time") || null,
     remind_at: normDateTime(remind),
+    list_name: inline.list_name,
+    duration_min: inline.duration_min,
   };
   try {
     const data = await api("/api/tasks", { method: "POST", body: JSON.stringify(payload) });
@@ -474,6 +1115,11 @@ async function handleRowAction(btn) {
       replaceTask(data.task);
     }
     render();
+    if (action === "toggle") {
+      api("/api/stats/heatmap")
+        .then((d) => { state.heatmap = d.days || {}; if (state.view === "completed") renderHeatmap(); })
+        .catch(() => {});
+    }
   } catch (e) {
     toast(e.message, true);
   }
@@ -668,6 +1314,62 @@ async function init() {
     saveSetting("reminder_alerts", e.target.checked));
   $("#set-snooze").addEventListener("change", (e) =>
     saveSetting("default_snooze_minutes", Number(e.target.value)));
+  $("#set-shutdown-hour").addEventListener("change", (e) => {
+    saveSetting("shutdown_hour", Number(e.target.value));
+    state.settings.shutdown_hour = Number(e.target.value);
+    maybeShowShutdownBanner();
+  });
+
+  // v2: header actions, presets, templates, shutdown, pomodoro, backup
+  $("#btn-templates").addEventListener("click", openTemplatesModal);
+  $("#btn-digest").addEventListener("click", runDigest);
+  $("#btn-shutdown").addEventListener("click", openShutdown);
+  $("#btn-shutdown-banner").addEventListener("click", openShutdown);
+  $("#pomo-toggle").addEventListener("click", () => {
+    if (state.pomo.running) pausePomo(); else startPomo();
+  });
+  $("#pomo-reset").addEventListener("click", () => {
+    pausePomo();
+    state.pomo.remaining = 25 * 60;
+    $("#pomo-time").textContent = "25:00";
+  });
+  $("#btn-tpl-add").addEventListener("click", createTemplate);
+  $("#btn-hook-gen").addEventListener("click", regenHook);
+  ["today", "all"].forEach((v) => {
+    $(`#save-preset-${v}`).addEventListener("click", () => savePreset(v));
+    $(`#presets-${v}`).addEventListener("contextmenu", (e) => {
+      const p = e.target.closest(".preset");
+      if (p && confirm(`Delete preset "${p.dataset.preset}"?`)) {
+        e.preventDefault();
+        deletePreset(p.dataset.preset);
+      }
+    });
+  });
+
+  // backup restore: click + drag/drop
+  const drop = $("#restore-drop");
+  const fileInput = $("#restore-file");
+  drop.addEventListener("click", () => fileInput.click());
+  drop.addEventListener("keydown", (e) => { if (e.key === "Enter") fileInput.click(); });
+  fileInput.addEventListener("change", () => {
+    if (fileInput.files[0]) restoreBackup(fileInput.files[0]);
+    fileInput.value = "";
+  });
+  ["dragover", "dragenter"].forEach((ev) =>
+    drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add("over"); }));
+  ["dragleave", "drop"].forEach((ev) =>
+    drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove("over"); }));
+  drop.addEventListener("drop", (e) => {
+    const f = e.dataTransfer.files && e.dataTransfer.files[0];
+    if (f) restoreBackup(f);
+  });
+
+  initDnD();
+  renderHookUI();
+  api("/api/stats/heatmap")
+    .then((d) => { state.heatmap = d.days || {}; if (state.view === "completed") renderHeatmap(); })
+    .catch(() => {});
+  maybeShowShutdownBanner();
 
   // reschedule chips inside the edit form
   document.addEventListener("click", (e) => {
@@ -683,9 +1385,45 @@ async function init() {
 
   // delegated row actions
   document.addEventListener("click", (e) => {
+    const preset = e.target.closest(".preset");
+    if (preset) {
+      e.preventDefault();
+      applyPreset(preset.dataset.preset);
+      return;
+    }
+    const listNav = e.target.closest(".list-nav");
+    if (listNav) {
+      state.listFilter = state.listFilter === listNav.dataset.list ? null : listNav.dataset.list;
+      if (state.listFilter) switchView("all");
+      else render();
+      return;
+    }
+    if (e.target.closest("[data-clear-list]")) {
+      clearListFilter();
+      return;
+    }
+    if (e.target.closest("[data-close-modal]")) {
+      const modal = e.target.closest(".modal-overlay");
+      if (modal) modal.hidden = true;
+      return;
+    }
+    const tplApply = e.target.closest("[data-tpl-apply]");
+    if (tplApply) {
+      applyTemplate(tplApply.dataset.tplApply);
+      return;
+    }
+    const tplDel = e.target.closest("[data-tpl-del]");
+    if (tplDel) {
+      deleteTemplate(tplDel.dataset.tplDel);
+      return;
+    }
     const btn = e.target.closest("[data-action]");
     if (!btn) return;
     const id = Number(btn.dataset.id);
+    if (btn.dataset.action === "notes") {
+      toggleNotes(id);
+      return;
+    }
     if (btn.dataset.action === "edit") {
       state.editingId = id;
       render();
@@ -721,6 +1459,8 @@ async function init() {
         due_date: fd.get("due_date") || null,
         due_time: fd.get("due_time") || null,
         remind_at: normDateTime(fd.get("remind_at")),
+        list_name: fd.get("list_name") || null,
+        duration_min: fd.get("duration_min") ? Number(fd.get("duration_min")) : null,
       });
       replaceTask(data.task);
       state.editingId = null;
@@ -736,19 +1476,55 @@ async function init() {
     const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
     const modal = $("#help-modal");
 
+    if (handleShutdownKey(e)) return;
+
     if (e.key === "Escape") {
       if (modal && !modal.hidden) { modal.hidden = true; return; }
       if (state.editingId !== null) { state.editingId = null; render(); return; }
       if (typing) { document.activeElement.blur(); return; }
     }
-    if (e.metaKey || e.ctrlKey || e.altKey) return;
-    if (e.key === "?" && !typing) {
+    if (e.metaKey || e.ctrlKey || e.altKey) {
+      // Alt+Arrow reorder is handled below; swallow other modified keys
+      if (!(e.altKey && !e.metaKey && !e.ctrlKey &&
+            (e.key === "ArrowUp" || e.key === "ArrowDown") && !typing &&
+            NAV_VIEWS.includes(state.view) && state.editingId === null &&
+            state.navIds.length)) return;
+    }
+    if (e.key === "?" && !typing && !e.metaKey && !e.ctrlKey && !e.altKey) {
       e.preventDefault();
       if (modal) modal.hidden = !modal.hidden;
       return;
     }
-    if (modal && !modal.hidden) return;
+    if ($$(".modal-overlay:not([hidden])").length) return;
     if (!state.settings.keyboard_shortcuts) return;
+
+    // Alt + ArrowUp/Down: reorder focused task within its list
+    if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+      const id = state.navIds[state.focusIndex];
+      if (id !== undefined) {
+        e.preventDefault();
+        reorderListFromKeyboard(id, e.key === "ArrowUp" ? -1 : 1);
+      }
+      return;
+    }
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+    // Two-key chords: g then t/a/r/c/s
+    if (state.chordArmed) {
+      state.chordArmed = false;
+      clearTimeout(state.chordTimer);
+      const map = { t: "today", a: "all", r: "reminders", c: "completed", s: "settings" };
+      const v = map[(e.key || "").toLowerCase()];
+      e.preventDefault();
+      if (v) switchView(v);
+      return;
+    }
+    if ((e.key === "g" || e.key === "G") && !typing) {
+      e.preventDefault();
+      state.chordArmed = true;
+      state.chordTimer = setTimeout(() => { state.chordArmed = false; }, 800);
+      return;
+    }
 
     if (e.key === "/" && !typing) {
       e.preventDefault();
@@ -762,6 +1538,8 @@ async function init() {
       }
     } else if (!typing && NAV_VIEWS.includes(state.view) && state.navIds.length) {
       const last = state.navIds.length - 1;
+      const focusedId = state.navIds[state.focusIndex];
+      const focusedTask = state.tasks.find((t) => t.id === focusedId);
       if (e.key === "j" || e.key === "ArrowDown") {
         e.preventDefault();
         state.focusIndex = Math.min(state.focusIndex + 1, last);
@@ -785,7 +1563,55 @@ async function init() {
           e.preventDefault();
           handleRowAction({ dataset: { action: "toggle", id: String(id) } });
         }
+      } else if ((e.key === "1" || e.key === "2" || e.key === "3") && focusedTask) {
+        e.preventDefault();
+        const offsets = { "1": 0, "2": 1, "3": 7 };
+        const d = new Date(Date.now() + offsets[e.key] * 86400000);
+        const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+        const prev = focusedTask.due_date;
+        patchTask(focusedTask.id, { due_date: iso }).then((data) => {
+          replaceTask(data.task);
+          render();
+          showUndoToast(`Due ${e.key === "1" ? "today" : e.key === "2" ? "tomorrow" : "next week"}`, async () => {
+            const d2 = await patchTask(focusedTask.id, { due_date: prev });
+            replaceTask(d2.task);
+            render();
+          });
+        }).catch((err) => toast(err.message, true));
+      } else if ((e.key === "p" || e.key === "P") && focusedTask) {
+        e.preventDefault();
+        const cycle = { low: "medium", medium: "high", high: "low" };
+        const prev = focusedTask.priority;
+        patchTask(focusedTask.id, { priority: cycle[prev] || "medium" }).then((data) => {
+          replaceTask(data.task);
+          render();
+          showUndoToast(`Priority → ${data.task.priority}`, async () => {
+            const d2 = await patchTask(focusedTask.id, { priority: prev });
+            replaceTask(d2.task);
+            render();
+          });
+        }).catch((err) => toast(err.message, true));
+      } else if ((e.key === "e" || e.key === "E") && focusedTask) {
+        e.preventDefault();
+        toggleNotes(focusedTask.id);
+      } else if ((e.key === "f" || e.key === "F") && focusedTask) {
+        e.preventDefault();
+        toggleFocus(focusedTask.id);
       }
+    }
+  });
+
+  // notes textarea: Cmd/Ctrl+Enter saves, blur autosaves
+  document.addEventListener("keydown", (e) => {
+    if (e.target.matches && e.target.matches(".task-notes textarea") &&
+        (e.metaKey || e.ctrlKey) && e.key === "Enter") {
+      e.preventDefault();
+      e.target.blur();
+    }
+  });
+  document.addEventListener("focusout", (e) => {
+    if (e.target.matches && e.target.matches(".task-notes textarea")) {
+      saveNote(e.target);
     }
   });
 
@@ -831,6 +1657,8 @@ async function init() {
             b.addEventListener("click", () => aiParseIntoForm(b));
           }
         });
+        const digestBtn = $("#btn-digest");
+        if (digestBtn) digestBtn.hidden = false;
         render();
       }
     })
